@@ -860,21 +860,46 @@ static void videosScreen() {
     hints({{"Enter", "Play"}, {"F", "Show in folder"}, {"Esc", "Back"}});
 }
 
+static int* g_binding;      // the key being chosen
+static double g_boundAt;    // the press that chose it does nothing else
+static bool binding() { return g_binding || nowSec() - g_boundAt < 0.3; }
+static void chooseKey() {
+    if (!g_binding || nowSec() - g_boundAt < 0.3) return;
+    auto end = [] { g_binding = nullptr; g_boundAt = nowSec(); };
+    if (input::pressed(VK_ESCAPE)) { end(); return; }
+    for (int vk = VK_BACK; vk < 255; vk++) {
+        if (!input::pressed(vk) || (vk >= VK_SHIFT && vk <= VK_MENU) || (vk >= VK_LSHIFT && vk <= VK_RMENU) || vk == VK_LWIN || vk == VK_RWIN) continue;
+        bool used = (vk >= 'A' && vk <= 'Z') || (vk >= VK_SPACE && vk <= VK_DOWN) || vk == VK_RETURN || vk == VK_DELETE || vk == VK_OEM_COMMA || vk == VK_OEM_PERIOD;
+        if (used) { notify(keyName(vk) + " is used in the editor, choose another"); return; }
+        for (int* k : {&g_cfg.keyRecord, &g_cfg.keyCancel, &g_cfg.keyEditor}) if (k != g_binding && *k == vk) *k = *g_binding;  // they swap
+        *g_binding = vk;
+        if ((vk >= VK_F5 && vk <= VK_F8) || vk == VK_F10) notify("Note: vodka uses " + keyName(vk) + " too");
+        saveConfig();
+        end();
+        return;
+    }
+}
+
 static void settingsScreen() {
+    chooseKey();
     backdrop();
     header("Settings");
-    Menu m("settings", left(), 176, 700, 18, !g_pop.on);
+    bool act = !g_pop.on && !binding();
+    Menu m("settings", left(), 176, 700, 18, act);
+    auto keyRow = [&](const char* label, int& k) {
+        if (m.row(label, g_binding == &k ? "Press a key..." : keyName(k), false, "Enter, then press the new key. Esc keeps the old one.") == Menu::Enter) { g_binding = &k; g_boundAt = nowSec(); }
+    };
     m.number("Body Poses per Second", g_cfg.poseRate, 5, 5, 120, "%.0f", "How often bodies are recorded. Movement in between is blended. More makes larger clips.");
     m.number("People Recorded", g_cfg.maxPeds, 1, 1, 60, "", "The nearest people. More makes larger clips.");
-    m.number("Recording Distance", g_cfg.radius, 10, 10, 1000, " m", "Around the camera.");
+    m.number("Recording Distance", g_cfg.radius, 10, 10, 1000, "%.0f m", "Around the camera.");
     m.number("Longest Recording", g_cfg.maxSeconds, 15, 5, 1800, " s", "");
     m.toggle("Record Sound", g_cfg.recordAudio, "The game's sound, for preview and export.");
     m.number("Camera Speed", g_cfg.camSpeed, 0.5f, 0.5f, 60, "%.1f m/s", "The free camera. Shift is faster, Alt slower.");
     m.number("Mouse Sensitivity", g_cfg.camSens, 0.1f, 0.1f, 5, "%.1f", "");
-    m.row("Record Key", keyName(g_cfg.keyRecord), false, "Keys can be changed in RockstarEditor\\config.ini.");
-    m.row("Cancel Recording Key", keyName(g_cfg.keyCancel), false, "Keys can be changed in RockstarEditor\\config.ini.");
-    m.row("Editor Key", keyName(g_cfg.keyEditor), false, "Keys can be changed in RockstarEditor\\config.ini.");
-    bool back = m.row("Back") == Menu::Enter || key(ImGuiKey_Escape, VK_ESCAPE);
+    keyRow("Record Key", g_cfg.keyRecord);
+    keyRow("Cancel Recording Key", g_cfg.keyCancel);
+    keyRow("Editor Key", g_cfg.keyEditor);
+    bool back = m.row("Back") == Menu::Enter || (act && key(ImGuiKey_Escape, VK_ESCAPE));
     about(m.help, left(), m.end(), 700);
     if (back) { saveConfig(); go(kMain); }
     hints({{"\xE2\x86\x90 \xE2\x86\x92", "Change"}, {"Esc", "Back"}});
@@ -908,7 +933,7 @@ void draw() {
     g_fake = g_fakeKey;
     g_fakeKey = 0;
     if (!exporter::active()) {
-        if (input::pressed(g_cfg.keyEditor) && !g_pop.on) {
+        if (input::pressed(g_cfg.keyEditor) && !g_pop.on && !binding()) {
             if (s.open) leaveProject([] { s.wantClose = true; });
             else toggle();
         }

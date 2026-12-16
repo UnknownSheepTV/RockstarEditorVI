@@ -13,8 +13,8 @@ Clips, projects, videos, settings and the log are in `mods\RockstarEditor\`.
 | In the game | |
 |---|---|
 | F1 | start recording; again to stop and save |
+| F2 | open or close the editor |
 | F3 | stop without saving |
-| F7 | open or close the editor |
 
 | In the clip editor | |
 |---|---|
@@ -26,11 +26,11 @@ Clips, projects, videos, settings and the log are in `mods\RockstarEditor\`.
 | H | hide the menus |
 | Ctrl+S, Esc | save the project, go back |
 
-The F keys can be changed in `mods\RockstarEditor\config.ini`.
+These three keys can be changed in the editor under Settings. vodka itself uses F5 to F8 and F10.
 
 ## Making a video
 1. F1, play, F1.
-2. F7 > Create New Project > Add Clip > Edit Clip.
+2. F2 > Create New Project > Add Clip > Edit Clip.
 3. Go to a moment, hold the right mouse button and fly the camera where you want it, press M. Repeat.
 4. For each marker choose the blend to the next: None (a cut), Linear, Smooth or Ease In / Out. Also: playback speed, field of
    view, roll, look at, attach to, camera shake, focus distance.
