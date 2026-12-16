@@ -75,7 +75,7 @@ static bool scanGuarded() {
     __try { scanNatives(); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }  // still being mapped
 }
 
-static bool check(const Site& s) {
+bool siteOk(const Site& s) {
     uint8_t b[24];
     if (safeRead(base + s.rva, b, s.n) && memcmp(b, s.b, s.n) == 0) return true;
     logf("function %s at +0x%X is not what this mod expects", s.name, s.rva);
@@ -92,7 +92,7 @@ bool waitForImage() {
                 for (const Site* s : {&S_ENTITY_TO_SCRIPT_HANDLE, &S_GET_ARCHETYPE_FROM_HASH, &S_HAS_MODEL_LOADED, &S_MODEL_REQUEST,
                                       &S_MODEL_REQUEST_LOADED, &S_MODEL_REQUEST_RELEASE, &S_TASK_PIN, &S_TASK_UNPIN,
                                       &S_EVAL_POSE, &S_PED_SKELETON, &S_CLOTH_JOB})
-                    known &= check(*s);
+                    known &= siteOk(*s);
                 logf("game image at %p, %zu natives bound, engine functions %s", base, g_natives.size(),
                      known ? "verified" : "NOT those of build 1.0.2.1");
                 return true;
@@ -241,12 +241,27 @@ void releaseModel(uint16_t req) {
 
 // ---- deleting (making is in spawn.cpp)
 void deleteEntity(uintptr_t e, Pool p) {
-    if (!slotOf(p, e, nullptr) || e == localPed()) return;
+    uint32_t slot;
+    if (!slotOf(p, e, &slot) || e == localPed()) return;
     Ent h = handleOf(e);
     if (!h) return;
-    call(N::AS_MISSION_ENTITY, h, true, true);
-    alignas(16) Ent ref = h;
-    call(p == Pool::Ped ? N::DELETE_PED : N::DELETE_VEHICLE, (void*)&ref);
+    call(N::SET_ENTITY_VISIBLE, h, false);
+    own([=] {
+        uint32_t s;
+        if (!slotOf(p, e, &s) || s != slot) return;
+        call(N::AS_MISSION_ENTITY, h, true, true);
+        alignas(16) Ent ref = h;
+        call(p == Pool::Ped ? N::DELETE_PED : N::DELETE_VEHICLE, (void*)&ref);
+    });
+}
+
+static std::vector<std::function<void()>> g_owned;
+void own(std::function<void()> f) { g_owned.push_back(std::move(f)); }
+void ownerPass() {
+    serviceSpawns();
+    auto todo = std::move(g_owned);
+    g_owned.clear();
+    for (auto& f : todo) f();
 }
 
 void noPopulationNow() {  // the game sets these again itself each frame

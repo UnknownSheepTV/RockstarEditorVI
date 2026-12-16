@@ -57,7 +57,7 @@ double estimateMB(const Project& p) { return cfg.rateMode == 2 ? 0 : p.length() 
 
 // ---- state ------------------------------------------------------------------------------------------------
 enum Stage { kIdle, kPrepare, kCalibrate, kWarm, kRender, kDrain, kClosing };
-struct Tag { int frame, sub; float fade; };
+struct Tag { int frame, sub; float fade; int no; };  // no: the how many-th picture
 struct Job { std::vector<uint8_t> px; int w = 0, h = 0, fmt = 0; Tag tag{}; bool end = false; };
 
 static std::mutex g_m;  // everything below that both threads touch
@@ -77,9 +77,21 @@ static std::vector<uint8_t> g_lastSig;
 static Project g_p;
 static Settings g_s;
 static int64_t g_tick, g_offset, g_base;
+static int g_stalls;  // while measuring
+static int g_rest;    // ticks stood still on the picture to go on from
+static int g_late;    // presents from a tick to its picture, measured
+static int g_unsure;  // measured in vain, one after the other
+static std::atomic<bool> g_probe{false};  // every present is looked at, none is taken
+constexpr int kTurn = 10, kHeld = 16;  // measuring: the tick the camera turns at, and for how many
+constexpr double kPrepareTime = 240;
 static int g_frame, g_sub, g_entry, g_wait, g_drift, g_steady, g_tries, g_fast;
 static int64_t g_lagWas;
 static bool g_hold;
+// Every picture is used once and in order. One is taken only as the next in line, and goes to the encoder only once the
+// game is known not to have stood still before it was presented; after a stand still it goes on from the first that isn't.
+static std::vector<std::pair<int, int>> g_issued;  // frame and sub of every picture asked for
+static int g_got, g_sure;                          // taken, and known to be right (under g_m)
+static int g_again, g_stuck;                       // ticks since something came; stand stills without any progress
 static double g_since;
 static uint64_t g_p0;
 static int64_t g_t0;
@@ -268,7 +280,7 @@ static void worker() {
     Encoder enc;
     std::vector<uint32_t> acc;
     std::vector<uint8_t> pic;
-    int n = 0, w = 0, h = 0, cur = -1, written = 0, filled = 0;
+    int n = 0, w = 0, h = 0, cur = -1, written = 0;
     float fade = 1;
     bool bad = false;
     auto flush = [&] {
@@ -283,7 +295,7 @@ static void worker() {
         Job j;
         {
             std::unique_lock<std::mutex> l(g_m);
-            g_cv.wait(l, [] { return !g_jobs.empty() || g_cancel; });
+            g_cv.wait(l, [] { return g_cancel || (!g_jobs.empty() && (g_jobs.front().end || g_jobs.front().tag.no < g_sure)); });
             if (g_cancel) break;
             j = std::move(g_jobs.front());
             g_jobs.pop_front();
@@ -300,7 +312,6 @@ static void worker() {
         if (j.w != w || j.h != h) { fail("The game's resolution changed while rendering"); break; }
         if (j.tag.frame != cur) {
             flush();
-            for (int i = cur + 1; cur >= 0 && i < j.tag.frame && !bad; i++) { bad = !enc.write(pic.data(), pic.size()); written++; filled++; }  // a picture that never came
             cur = j.tag.frame;
             n = 0;
             acc.assign(size_t(w) * h * 3, 0);
@@ -309,7 +320,7 @@ static void worker() {
         n++;
         fade = j.tag.fade;
         std::lock_guard<std::mutex> l(g_m);
-        if (g_spare.size() < 4) g_spare.push_back(std::move(j.px));
+        if (g_spare.size() < 8) g_spare.push_back(std::move(j.px));
     }
     int code = enc.pi.hProcess ? enc.close(g_cancel) : -1;
     {
@@ -324,20 +335,20 @@ static void worker() {
     std::error_code ec;
     if (!g_prog.ok && g_s.container != 5) std::filesystem::remove(g_out, ec);
     if (!g_audioFile.empty()) std::filesystem::remove(g_audioFile, ec);
-    logf("export ended: %s, %d frames (%d filled in), exit code %d", g_prog.ok ? "ok" : g_prog.error.c_str(), written, filled, code);
+    logf("export ended: %s, %d frames of %d, exit code %d", g_prog.ok ? "ok" : g_prog.error.c_str(), written, g_prog.frames, code);
     g_workerDone = true;
 }
 
 // ---- from the present thread --------------------------------------------------------------------------------
 bool wantsFrame(uint64_t p) {
     int s = g_stage;
-    if (s == kCalibrate) return true;
+    if (s == kCalibrate || g_probe) return true;
     if (s != kRender && s != kDrain && s != kWarm) return false;
     std::lock_guard<std::mutex> l(g_m);
     return g_tags.count(p) != 0;
 }
 void onFrame(const uint8_t* px, uint32_t pitch, int w, int h, int fmt, uint64_t present) {
-    if (g_stage == kCalibrate) {
+    if (g_stage == kCalibrate || g_probe) {
         std::vector<uint8_t> sig(64 * 36);
         for (int y = 0; y < 36; y++)
             for (int x = 0; x < 64; x++) {
@@ -359,8 +370,7 @@ void onFrame(const uint8_t* px, uint32_t pitch, int w, int h, int fmt, uint64_t 
         if (t == g_tags.end() || g_cancel) return;
         j.tag = t->second;
         g_tags.erase(t);
-        g_cv.wait(l, [] { return g_jobs.size() < 3 || g_cancel; });  // the encoder is behind: the game waits for it
-        if (g_cancel) return;
+        if (j.tag.no != g_got) return;  // one before it is missing: both come again
         if (!g_spare.empty()) { j.px = std::move(g_spare.back()); g_spare.pop_back(); }
     }
     j.w = w;
@@ -369,7 +379,12 @@ void onFrame(const uint8_t* px, uint32_t pitch, int w, int h, int fmt, uint64_t 
     j.px.resize(size_t(w) * h * 4);
     if (pitch == uint32_t(w) * 4) memcpy(j.px.data(), px, j.px.size());
     else for (int y = 0; y < h; y++) memcpy(&j.px[size_t(y) * w * 4], px + size_t(y) * pitch, size_t(w) * 4);
-    { std::lock_guard<std::mutex> l(g_m); g_jobs.push_back(std::move(j)); }
+    {
+        std::lock_guard<std::mutex> l(g_m);
+        if (j.tag.no != g_got || g_jobs.size() >= 32) return;
+        g_got++;
+        g_jobs.push_back(std::move(j));
+    }
     g_cv.notify_all();
 }
 
@@ -398,7 +413,10 @@ void start(const Project& p) {
         g_jobs.clear();
         g_change.clear();
         g_lastSig.clear();
+        g_issued.clear();
+        g_got = g_sure = 0;
     }
+    g_again = g_stuck = 0;
     g_cancel = false;
     g_hasSound = false;
     g_mixed = false;
@@ -409,7 +427,8 @@ void start(const Project& p) {
         if (g_hasSound) g_audioFile = f.wstring();
         g_mixed = true;
     }).detach();
-    g_frame = g_sub = g_wait = g_drift = g_steady = g_tries = g_fast = 0;
+    g_frame = g_sub = g_wait = g_drift = g_steady = g_tries = g_fast = g_stalls = g_rest = g_unsure = 0;
+    g_probe = false;
     g_hold = false;
     g_entry = -1;
     g_lastV = 0;
@@ -429,7 +448,8 @@ static bool sceneAt(float v, float scale, CamPose* out = nullptr, bool flash = f
     if (!c) { scene::idle(); return false; }
     float t = g_p.entries[e].clipTime(in);
     CamPose cam = evalCamera(g_p.entries[e], *c, t, v);
-    if (flash) { cam.rot = mul(cam.rot, quatFromEuler({0.5f, 0, 1.2f})); cam.fov = cam.fov > 40 ? 25.f : 80.f; }
+    // little enough that the game has nothing new to load for it: that would make it stand still
+    if (flash) { cam.rot = mul(cam.rot, quatFromEuler({0.1f, 0, 0.2f})); cam.fov *= 0.9f; }
     scene::show(c, t, cam, scale);
     if (out) *out = cam;
     if (fade) *fade = g_p.entries[e].fadeAt(in);
@@ -437,8 +457,29 @@ static bool sceneAt(float v, float scale, CamPose* out = nullptr, bool flash = f
     return true;
 }
 
+// The camera was turned at tick g_t0 + turn for "held" ticks: the present that shows it, counted from g_p0.
+static bool shownAt(int turn, int held, int64_t& at0) {
+    int64_t at[2] = {};
+    float most[2] = {}, usual = 0;
+    {
+        std::lock_guard<std::mutex> l(g_m);
+        for (auto& c : g_change) {
+            int64_t d = (int64_t)c.first - (int64_t)g_p0;
+            int i = d < turn - 2 ? -1 : d < turn + held ? 0 : d < turn + 2 * held ? 1 : -1;
+            if (i < 0) { if (d > 3 && d < turn - 2) usual = std::max(usual, c.second); }
+            else if (c.second > most[i]) { most[i] = c.second; at[i] = d; }
+        }
+    }
+    at0 = at[0];
+    bool sure = most[0] > 0.3f && most[0] > usual * 2 && at[1] - at[0] == held;
+    if (!sure || g_stage == kCalibrate) logf("export: a tick shows %lld presents later, back %lld (change %.1f and %.1f, usual %.1f)%s", (long long)at[0] - turn, (long long)at[1] - turn - held, most[0], most[1], usual, sure ? "" : ": not sure");
+    return sure;
+}
+
+std::atomic<bool> alertKey{false};
 bool tick(float dt) {
     int s = g_stage;
+    alertKey = s >= kPrepare && s <= kRender && std::fmod(nowSec(), 0.5) < 0.15;
     if (s == kIdle) return false;
     g_tick++;
     // Presents against ticks. The game's logic can stand still for a while (loading) as pictures go on being presented, so
@@ -469,37 +510,26 @@ bool tick(float dt) {
             g_fast = g_wait > 60 && ratio > 1.6 ? g_fast + 1 : 0;
             if (g_fast >= 4) { fail("Frame generation is on: turn it off in vodka's settings (F10) while exporting"); break; }
         }
-        if (sceneAt(0, 0.001f) && g_mixed && scene::settled() && nowSec() - g_since > 4 && g_steady > 40) {
+        if (sceneAt(0, 0.001f) && g_mixed && scene::settled() && nowSec() - g_since > 4 && g_steady > 15) {
             g_wait = 0;
             g_t0 = g_tick;
             g_p0 = render::presents;
             { std::lock_guard<std::mutex> l(g_m); g_change.clear(); g_lastSig.clear(); }
             render::setCapture(true);
             stage(kCalibrate, "Measuring");
-        } else if (nowSec() - g_since > 90) fail("The clips could not be put on stage");
+        } else if (nowSec() - g_since > kPrepareTime) fail(g_stalls > 3 ? "The game stutters too much to export: try a lower resolution or graphics setting" : "The clips could not be put on stage");
         break;
     case kCalibrate: {  // turn the camera for a moment and see in which present that shows
         g_wait++;
-        sceneAt(0, 0.001f, nullptr, g_wait >= 20 && g_wait < 50);
+        sceneAt(0, 0.001f, nullptr, g_wait >= kTurn && g_wait < kTurn + kHeld);
         auto again = [&] { g_tries++; g_wait = 0; g_p0 = render::presents; render::setCapture(false); stage(kPrepare, "Preparing"); };
-        if (g_steady < g_wait) { logf("export: the game stood still while measuring, again"); again(); break; }
-        if (g_wait < 72) break;
-        // the picture turns, and 30 ticks later turns back
-        int64_t at[2] = {};
-        float most[2] = {}, usual = 0;
-        {
-            std::lock_guard<std::mutex> l(g_m);
-            for (auto& c : g_change) {
-                int64_t d = (int64_t)c.first - (int64_t)g_p0;
-                int i = d >= 18 && d <= 40 ? 0 : d >= 48 && d <= 70 ? 1 : -1;
-                if (i < 0) { if (d < 18) usual = std::max(usual, c.second); }
-                else if (c.second > most[i]) { most[i] = c.second; at[i] = d; }
-            }
-        }
-        bool sure = most[0] > 1 && most[0] > usual * 2 && std::abs(at[1] - at[0] - 30) <= 1;
-        logf("export: a tick shows %lld presents later, back %lld (change %.1f and %.1f, usual %.1f)%s", (long long)at[0] - 20, (long long)at[1] - 50, most[0], most[1], usual, sure ? "" : ": not sure");
+        if (g_steady < g_wait) { logf("export: the game stood still while measuring (tick %d), again", g_wait); g_tries--; g_stalls++; again(); break; }
+        if (g_wait < kTurn + 2 * kHeld + 2) break;
+        int64_t at = 0;
+        bool sure = shownAt(kTurn, kHeld, at);
         if (!sure && g_tries < 4) { again(); break; }
-        g_offset = sure ? (int64_t)g_p0 + at[0] - (g_t0 + 20) : lag + 2;
+        g_offset = sure ? (int64_t)g_p0 + at - (g_t0 + kTurn) : lag + 2;
+        g_late = sure ? std::clamp(int(at - kTurn), 0, 16) : 4;
         g_base = lag;
         g_wait = 0;
         g_since = nowSec();
@@ -511,34 +541,87 @@ bool tick(float dt) {
     }
     case kWarm:  // a clip begins: let the world, the streaming and the upscaler's history settle on its first picture
         g_wait++;
-        if (sceneAt(g_frame / fps, 0.001f) && scene::settled() && g_wait > 45 && g_steady > 30 && nowSec() - g_since > 1.5) { g_offset += lag - g_base; g_base = lag; g_drift = 0; stage(kRender, "Rendering"); }
+        if (sceneAt(g_lastV = g_frame / fps, 0.001f) && scene::settled() && scene::complete() && g_wait > 45 && g_steady > 30 && nowSec() - g_since > 1.5) { g_hold = true; g_rest = g_drift = 0; stage(kRender, "Rendering"); }
         else if (nowSec() - g_since > 120) fail("A clip could not be put on stage");
         break;
     case kRender: {
         if (std::abs(lag - g_base) > 1) g_hold = true;
         if (lag != g_base) g_drift++;
         else g_drift = 0;
-        if (g_hold || g_drift >= 8) {  // out of step: stand still until it is steady, then go on from the first picture that was missed
+        size_t behind;
+        {
+            std::lock_guard<std::mutex> l(g_m);
+            int sure = g_sure;
+            if (lag == g_base && !g_hold) {  // in step: what was presented until now is what it was meant to be
+                sure = g_tags.empty() ? (int)g_issued.size() : g_tags.begin()->second.no;
+                sure = std::max(g_sure, std::min(sure, g_got));
+            }
+            g_again = sure > g_sure || g_issued.size() == (size_t)g_sure ? 0 : g_again + 1;
+            if (sure > g_sure) g_stuck = 0;
+            g_sure = sure;
+            behind = g_jobs.size();
+        }
+        g_cv.notify_all();
+        if (g_hold || g_drift >= 8 || g_again > 90) {  // out of step: stand still until it is steady, then go on from the first picture that isn't sure
             g_hold = true;
-            sceneAt(g_lastV, 0.001f);
-            if (g_steady < 20) break;
-            g_offset += lag - g_base;
+            g_again = 0;
+            // Back to the moment it will go on from, and a while there: the game still shows the later one, and its upscaler
+            // remembers it.
+            std::pair<int, int> next{g_frame, g_sub};
+            { std::lock_guard<std::mutex> l(g_m); if ((size_t)g_sure < g_issued.size()) next = {g_issued[g_sure].first, g_issued[g_sure].second}; }
+            if (next.first < progress().frames) g_lastV = (next.first + (g_s.samples > 1 ? g_s.shutter * next.second / g_s.samples : 0)) / fps;
+            // Which present shows which tick is measured anew, by turning the camera a little: presents against ticks don't
+            // tell, as more pictures may be waiting in line than before.
+            const int turn = 8, held = std::max(6, g_late + 4), all = turn + held + std::max(12, g_late + 4);
+            if (g_rest && g_steady < g_rest) { g_rest = 0; g_probe = false; }
+            if (!g_rest) {
+                sceneAt(g_lastV, 0.001f);
+                if (g_steady < 5) break;
+                g_rest = 1;
+                g_t0 = g_tick;
+                g_p0 = render::presents;
+                { std::lock_guard<std::mutex> l(g_m); g_change.clear(); g_lastSig.clear(); g_tags.clear(); }
+                g_probe = true;
+                break;
+            }
+            sceneAt(g_lastV, 0.001f, nullptr, g_rest >= turn && g_rest < turn + held);
+            if (g_rest++ < all) break;
+            g_rest = 0;
+            g_probe = false;
+            int64_t at = 0;
+            if (shownAt(turn, held, at)) {
+                g_offset = (int64_t)g_p0 + at - (g_t0 + turn);
+                g_late = std::clamp(int(at - turn), 0, 16);
+                g_unsure = 0;
+            } else if (++g_unsure < 4) break;
+            else { g_offset += lag - g_base; g_unsure = 0; }  // nothing to see there: the best guess
             g_base = lag;
             g_drift = 0;
             g_hold = false;
             std::lock_guard<std::mutex> l(g_m);
-            int lost = (int)g_tags.size();
-            if (lost) { g_frame = g_tags.begin()->second.frame; g_sub = g_tags.begin()->second.sub; g_tags.clear(); }
-            logf("export: the game stood still; in step again, %d pictures to repeat", lost);
+            int lost = (int)g_issued.size() - g_sure;
+            if (lost) { g_frame = g_issued[g_sure].first; g_sub = g_issued[g_sure].second; g_issued.resize(g_sure); }
+            g_tags.clear();
+            while (!g_jobs.empty() && g_jobs.back().tag.no >= g_sure) g_jobs.pop_back();
+            g_got = g_sure;
+            if (lost) logf("export: the game stood still; in step again at frame %d, %d pictures taken anew", g_frame, lost);
+            if (++g_stuck > 100) fail("The game keeps standing still: no picture can be taken");
             break;
         }
+        if (behind >= 5) { sceneAt(g_lastV, 0.001f); break; }  // the encoder is behind: the scene waits for it
         Progress p = progress();
-        if (g_frame >= p.frames) { g_since = nowSec(); stage(kDrain, "Finishing"); break; }
+        bool all = (size_t)g_sure == g_issued.size();
+        if (g_frame >= p.frames) {
+            sceneAt(g_lastV, 0.001f);
+            if (all) { g_since = nowSec(); stage(kDrain, "Finishing"); }
+            break;
+        }
         float v = (g_frame + (g_s.samples > 1 ? g_s.shutter * g_sub / g_s.samples : 0)) / fps;
         int e;
         float in;
         if (g_p.find(v, e, in) && e != g_entry) {
             if (g_sub) { g_frame++; g_sub = 0; break; }  // no blur across a cut
+            if (!all) { sceneAt(g_lastV, 0.001f); break; }  // nothing of the clip before needs to come again
             g_entry = e;
             g_wait = 0;
             g_since = nowSec();
@@ -546,25 +629,27 @@ bool tick(float dt) {
             sceneAt(v, 0.001f);
             break;
         }
+        // whatever is about to be in the picture must be there, dressed and in full detail
+        if (!scene::complete()) { sceneAt(g_lastV, 0.001f); break; }
         float fade = 1;
         float scale = dt > 0 ? std::max(0.f, v - g_lastV) / dt : 0;
         if (!sceneAt(v, scale, nullptr, false, &fade)) break;
         g_lastV = v;
-        { std::lock_guard<std::mutex> l(g_m); g_tags[uint64_t(g_tick + g_offset)] = {g_frame, g_sub, fade}; }
+        {
+            std::lock_guard<std::mutex> l(g_m);
+            g_tags[uint64_t(g_tick + g_offset)] = {g_frame, g_sub, fade, (int)g_issued.size()};
+            g_issued.push_back({g_frame, g_sub});
+        }
         if (++g_sub >= g_s.samples) { g_sub = 0; g_frame++; }
         break;
     }
-    case kDrain: {
-        sceneAt(std::max(0.f, (g_frame - 1) / fps), 0.001f);
-        bool empty;
-        { std::lock_guard<std::mutex> l(g_m); empty = g_tags.empty(); }
-        if (!empty && nowSec() - g_since < 5) break;
+    case kDrain:
+        sceneAt(g_lastV, 0.001f);
         render::setCapture(false);
         { std::lock_guard<std::mutex> l(g_m); Job j; j.end = true; g_jobs.push_back(std::move(j)); }
         g_cv.notify_all();
         stage(kClosing, "Finishing");
         break;
-    }
     case kClosing:
         scene::idle();
         if (g_workerDone) g_stage = kIdle;

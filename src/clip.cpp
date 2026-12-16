@@ -23,7 +23,8 @@ template <class K> static size_t upper(const std::vector<K>& v, float t) {
     return std::upper_bound(v.begin(), v.end(), t, [](float a, const K& b) { return a < b.t; }) - v.begin();
 }
 bool Track::at(float t, V3& p, Quat& q) const {
-    if (x.empty() || t < x.front().t - 0.05f || t > x.back().t + 0.1f) return false;
+    float from = x.empty() || x.front().t < 0.3f ? 0 : x.front().t - 0.05f;  // the first places are known a few frames into a recording
+    if (x.empty() || t < from || t > x.back().t + 0.1f) return false;
     size_t b = upper(x, t);
     if (b == 0 || b == x.size()) { const XKey& k = b ? x.back() : x.front(); p = k.p; q = k.q; return true; }
     const XKey &k0 = x[b - 1], &k1 = x[b];
@@ -55,7 +56,7 @@ uint64_t sessionId() {
     static uint64_t id = [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) ^ GetCurrentProcessId(); }();
     return id;
 }
-constexpr uint32_t kMagic = 0x43365652, kVersion = 1;  // "RV6C"
+constexpr uint32_t kMagic = 0x43365652, kVersion = 2;  // "RV6C"; 2: looks and lights of vehicles
 struct Out {
     std::ofstream f;
     template <class T> void v(const T& x) { f.write((const char*)&x, sizeof x); }
@@ -77,6 +78,11 @@ struct In {
 };
 static std::filesystem::path clipPath(const std::string& id, const wchar_t* ext) { return clipsDir() / (wide(id) + ext); }
 
+uint32_t Track::lightsAt(float t) const {
+    uint32_t r = lights.empty() ? 0 : lights.front().on;
+    for (auto& k : lights) { if (k.t > t) break; r = k.on; }
+    return r;
+}
 bool saveClip(Clip& c) {
     auto tmp = clipPath(c.id, L".tmp"), dst = clipPath(c.id, L".rec");
     {
@@ -90,6 +96,7 @@ bool saveClip(Clip& c) {
         for (auto& t : c.tracks) {
             o.v(t.type); o.v(t.player); o.v(t.model); o.v(t.ptr); o.v(t.slot);
             o.a(t.x);
+            o.a(t.look.parts); o.v(t.look.kit); o.v(t.look.preset); o.v(t.look.plate); o.a(t.lights);
             o.a(t.pose.layout.groups); o.v(t.pose.layout.bones);
             o.a(t.pose.ref); o.a(t.pose.times); o.a(t.pose.offsets); o.a(t.pose.data);
         }
@@ -102,10 +109,11 @@ bool saveClip(Clip& c) {
     logf("clip \"%s\" saved: %.1f s, %d peds, %d vehicles, %.1f MB", c.name.c_str(), c.duration, c.peds, c.vehicles, c.fileSize / 1048576.0);
     return !ec;
 }
-static bool readInfo(In& i, ClipInfo& c) {
+static bool readInfo(In& i, ClipInfo& c, uint32_t* version = nullptr) {
     uint32_t m = 0, ver = 0;
     i.v(m); i.v(ver);
-    if (!i.f || m != kMagic || ver != kVersion) return false;
+    if (!i.f || m != kMagic || ver < 1 || ver > kVersion) return false;
+    if (version) *version = ver;
     i.s(c.name); i.v(c.duration); i.v(c.made); i.v(c.peds); i.v(c.vehicles); i.a(c.thumb);
     if (c.thumb.size() != kThumbW * kThumbH) c.thumb.clear();
     c.fileSize = i.size;
@@ -123,7 +131,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
     In i;
     auto c = std::make_shared<Clip>();
     c->id = id;
-    if (!open(i, clipPath(id, L".rec")) || !readInfo(i, *c)) return nullptr;
+    if (!open(i, clipPath(id, L".rec")) || !readInfo(i, *c, &c->version)) return nullptr;
     i.v(c->session); i.v(c->h); i.v(c->m); i.v(c->s); i.v(c->w1); i.v(c->w2); i.v(c->wp);
     i.a(c->cam);
     uint32_t n = 0;
@@ -133,6 +141,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
     for (auto& t : c->tracks) {
         i.v(t.type); i.v(t.player); i.v(t.model); i.v(t.ptr); i.v(t.slot);
         i.a(t.x);
+        if (c->version >= 2) { i.a(t.look.parts); i.v(t.look.kit); i.v(t.look.preset); i.v(t.look.plate); i.a(t.lights); }
         i.a(t.pose.layout.groups); i.v(t.pose.layout.bones);
         i.a(t.pose.ref); i.a(t.pose.times); i.a(t.pose.offsets); i.a(t.pose.data);
         if (!i.f) { logf("clip %s is cut short", id.c_str()); return nullptr; }

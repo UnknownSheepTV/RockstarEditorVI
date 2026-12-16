@@ -1,5 +1,5 @@
 // The exporter against a made-up game: a "tick" sets a scene, the picture of it is presented some frames later. Runs the
-// real FFmpeg. exportsim <latency> <container> <codec> <samples> <drift at tick, 0 none, below 0: stands still every that many ticks> <ms per frame>
+// real FFmpeg. exportsim <latency> <container> <codec> <samples> <drift at tick, 0 none, from 1000 counted from when it renders, below 0: stands still every that many ticks> <ms per frame>
 #include "studio.h"
 #include <thread>
 #include <deque>
@@ -11,6 +11,7 @@ std::atomic<bool> scene::hideHud;
 void scene::show(const std::shared_ptr<Clip>&, float t, const CamPose& c, float) { g_now = {t, c.fov}; }
 void scene::idle() {}
 bool scene::settled() { return true; }
+bool scene::complete() { static int n; return ++n % 50 != 0; }
 std::shared_ptr<Clip> ed::clip(const std::string&, bool*) { return g_clip; }
 void audio::stop() {}
 bool audio::mixProject(const Project& p, const std::filesystem::path& f) {  // one second of silence, one of tone
@@ -57,13 +58,15 @@ int main(int argc, char** argv) {
     exporter::start(p);
     std::deque<Pic> hist;
     std::vector<uint8_t> px(640 * 360 * 4);
-    int n = 0;
+    int n = 0, began = 0;
     while (!exporter::progress().done && n < 100000) {
         n++;
         { Lock l(g_lock); exporter::tick(ms / 1000.f); }
         hist.push_back(g_now);
-        if (drift && n == drift) lat++;  // the game gets one frame further behind
-        int shows = drift > 0 && n == drift ? 0 : drift < 0 && n % -drift == 0 ? 20 : 1;
+        if (!began && exporter::progress().stage == "Rendering") began = n;
+        bool late = drift > 0 && (drift < 1000 ? n == drift : began && n == began + drift - 1000);
+        if (late) lat++;  // the game gets one frame further behind: the queue is longer, each picture's number is as before
+        int shows = late ? 0 : drift < 0 && n % -drift == 0 && (drift <= -60 || exporter::progress().stage == "Rendering") ? 3 + n % 23 : 1;
         while ((int)hist.size() > lat + 1) hist.pop_front();
         // the tick thread is ahead of the presenting one
         for (int k = 0; k < shows; k++) {

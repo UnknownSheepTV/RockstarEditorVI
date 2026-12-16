@@ -71,6 +71,7 @@ struct Birth {
     uint64_t holder[4] = {}, heap = 0;
     double at = 0;
     int state = 0;  // 0 waiting, 1 there, -1 failed
+    bool started = false;
     bool dropped = false;
     Ent ent;
     uintptr_t ptr = 0;
@@ -93,14 +94,15 @@ uintptr_t pointerOf(Pool p, Ent e) {
 }
 }  // namespace
 
-int beginSpawn(Pool pool, uint64_t model, V3 at, float heading) {
+static bool startSpawn(Birth* b, uint64_t model, V3 at, float heading) {
+    Pool pool = b->pool;
     uint64_t prog = program();
     uint32_t token = prog ? tokenFor(prog, pool == Pool::Ped ? PED_TASK : VEH_TASK) : 0;
     if (!token) {
         static bool said;
         if (!said) logf("cannot create entities here: %s", prog ? "this script has no create task" : "no script program found");
         said = true;
-        return 0;
+        return false;
     }
     uint64_t c[14] = {model}, ret[16] = {};
     if (pool == Pool::Ped) {
@@ -117,15 +119,26 @@ int beginSpawn(Pool pool, uint64_t model, V3 at, float heading) {
     c[13] = token;
     alignas(16) uint64_t cells[14];
     memcpy(cells, c, sizeof c);
-    if (!callNative(pool == Pool::Ped ? CREATE_PED : CREATE_VEH, cells, 14, ret) || !r64(ret[0])) return 0;
-    auto b = std::make_unique<Birth>();
-    b->id = g_next++;
-    b->pool = pool;
-    b->at = nowSec();
+    if (!callNative(pool == Pool::Ped ? CREATE_PED : CREATE_VEH, cells, 14, ret) || !r64(ret[0])) return false;
     b->heap = heapNow();
-    if (!helper(S_TASK_PIN.rva, b->holder, (void*)ret[0]) || !(uint32_t)b->holder[0]) { logf("a create task could not be held"); return 0; }
-    g_births.push_back(std::move(b));
-    return g_births.back()->id;
+    if (!helper(S_TASK_PIN.rva, b->holder, (void*)ret[0]) || !(uint32_t)b->holder[0]) { logf("a create task could not be held"); return false; }
+    return true;
+}
+int beginSpawn(Pool pool, uint64_t model, V3 at, float heading) {
+    auto n = std::make_unique<Birth>();
+    int id = n->id = g_next++;
+    n->pool = pool;
+    n->at = nowSec();
+    g_births.push_back(std::move(n));
+    own([=] {
+        for (auto& b : g_births) if (b->id == id) {
+            b->at = nowSec();
+            b->started = true;
+            if (b->dropped || !startSpawn(b.get(), model, at, heading)) b->state = -1;
+            return;
+        }
+    });
+    return id;
 }
 int pollSpawn(int id, uintptr_t* out) {
     for (size_t i = 0; i < g_births.size(); i++) {
@@ -139,13 +152,12 @@ int pollSpawn(int id, uintptr_t* out) {
 }
 void dropSpawn(int id) { for (auto& b : g_births) if (b->id == id) b->dropped = true; }
 
-bool spawning() { return !g_births.empty(); }
-void serviceSpawns() {  // every tick
+void serviceSpawns() {
     if (g_births.empty()) return;
     uint64_t heap = heapNow();
     for (size_t i = 0; i < g_births.size();) {
         Birth& b = *g_births[i];
-        if (!b.state && b.heap == heap) {
+        if (b.started && !b.state && b.heap == heap) {
             uint64_t t = taskOf(b), q[7] = {};
             if (!b.ent && t && safeRead((void*)t, q, sizeof q) && ((q[2] >> 16) & 0xFF) == 5) {  // only a finished task may be let go
                 helper(S_TASK_UNPIN.rva, b.holder, nullptr);

@@ -487,6 +487,7 @@ static void projectScreen() {
 }
 
 // ---- the clip editor ------------------------------------------------------------------------------------------------
+static std::atomic<bool> g_looking{false};
 static std::string trackName(const Clip& c, int i) {
     if (i < 0 || i >= (int)c.tracks.size()) return "None";
     if (c.tracks[i].player) return "Player";
@@ -494,6 +495,29 @@ static std::string trackName(const Clip& c, int i) {
     for (int k = 0; k <= i; k++) n += c.tracks[k].type == c.tracks[i].type && !c.tracks[k].player;
     return (c.tracks[i].type ? "Vehicle " : "Person ") + std::to_string(n);
 }
+// the look of the car you came with onto the same model in the clip (clips recorded before looks were saved have none)
+static void copyLook(const std::shared_ptr<Clip>& c) {
+    const scene::Mine& m = scene::myCar();
+    if (!m.model) { notify("Get in (or stand next to) your car, then open the editor"); return; }
+    int best = -1;
+    float bestD = 1e9f;
+    const Track* me = nullptr;
+    for (auto& t : c->tracks) if (t.player) me = &t;
+    for (int i = 0; i < (int)c->tracks.size(); i++) {
+        const Track& t = c->tracks[i];
+        if (t.type != 1 || t.model != m.model) continue;
+        float d = 1e8f;  // the one that was nearest to you
+        for (float at = t.first(); me && at <= t.last(); at += 0.5f) { V3 a, b; Quat q; if (t.at(at, a, q) && me->at(at, b, q)) d = std::min(d, length(a - b)); }
+        if (d < bestD) { bestD = d; best = i; }
+    }
+    if (best < 0) { notify("No car of your car's model is in this clip"); return; }
+    if (g_looking) { notify("Still saving the last one"); return; }
+    c->tracks[best].look = m.look;
+    g_looking = true;
+    scene::restage();
+    std::thread([c] { bool ok = saveClip(*c); g_looking = false; Lock l(g_lock); notify(ok ? "Your car's look is in the clip now" : "The clip could not be saved"); }).detach();
+}
+void testUseLook() { auto c = clip(s.project.entries[s.entry].clip); if (c) copyLook(c); }
 static void stepTrack(const Clip& c, int& v, int d) {  // only those that are there now
     for (int n = 0; n <= (int)c.tracks.size(); n++) {
         v += d;
@@ -537,12 +561,14 @@ static void addMarker(Entry& e, const Clip& c) {
     s.playing = false;
     s.dirty = true;
 }
+static bool g_moving;  // the free camera without a button held
 static void fly(float dt, Entry& e, const Clip& c) {
-    static bool held, locked;
+    static bool held;
     bool rmb = ImGui::IsMouseDown(1);
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false) || g_fake == 'F') locked = !locked;
-    if (locked && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || click())) locked = false;
-    bool on = (rmb || locked) && !g_pop.on;
+    if (g_pop.on) g_moving = false;
+    else if (key(ImGuiKey_F, 'F')) g_moving = !g_moving;
+    else if (g_moving && (key(ImGuiKey_Enter, VK_RETURN) || key(ImGuiKey_Escape, VK_ESCAPE) || click())) g_moving = false;
+    bool on = (rmb || g_moving) && !g_pop.on;
     float dx, dy;
     input::mouseLook(on, dx, dy);
     ImGui::GetIO().MouseDrawCursor = !on;
@@ -631,7 +657,7 @@ static void editScreen() {
         return;
     }
     const Clip& c = *cp;
-    bool act = !g_pop.on && !ImGui::IsMouseDown(1);
+    bool act = !g_pop.on && !ImGui::IsMouseDown(1) && !g_moving;
     fly(ImGui::GetIO().DeltaTime, e, c);
     if (s.marker >= (int)e.marks.size()) s.marker = -1;
 
@@ -655,6 +681,12 @@ static void editScreen() {
     float fade = e.fadeAt(e.videoTime(s.t));
     if (fade < 1 && !s.flying && s.t >= e.in && s.t <= e.out) box(0, 0, W, H, IM_COL32(0, 0, 0, int(255 * (1 - fade))));
     bool esc = act && key(ImGuiKey_Escape, VK_ESCAPE);
+    if (g_moving) {
+        box(W / 2 - 300, 48, 600, 40, kPanel);
+        text(W / 2, 52, "Moving the camera", kYellow, 1, 1);
+        hints({{"W A S D", "Move"}, {"Q E", "Down, up"}, {"Mouse", "Look"}, {"Wheel", "Zoom"}, {"Z C X", "Roll"}, {"Shift Alt", "Fast, slow"}, {"Enter", "Done"}});
+        return;
+    }
     if (g_hideUi) { if (esc) g_hideUi = false; return; }
 
     // top right: where we are
@@ -663,7 +695,7 @@ static void editScreen() {
     box(W - 48 - tw, 48, tw, 40, kPanel);
     text(W - 62, 52, pos, kWhite, 2, 2);
     std::string st = scene::status();
-    if (st.empty()) st = s.flying ? "Free camera" : s.playing ? "Playing" : "";
+    if (st.empty()) st = s.flying ? "Press M to keep this camera" : s.playing ? "Playing" : "";
     if (!st.empty()) { float sw = widthOf(st, 0) + 24; box(W - 48 - sw, 92, sw, 26, kPanel); text(W - 60, 93, st, kYellow, 0, 2); }
 
     float mx = 48, mw = 440;
@@ -677,10 +709,11 @@ static void editScreen() {
         bool ch = false;
         static const char* const cams[2] = {"Game Camera", "Free Camera"};
         int cam = m.free;
-        if (n.choice("Camera", cam, 2, cams, "Game Camera is the camera as you played. Free Camera is yours to place: hold the right mouse button and fly with W A S D, Q E; the mouse wheel zooms, Z C roll.")) {
+        if (n.choice("Camera", cam, 2, cams, "Game Camera is the camera as you played. Free Camera is yours to place with Move Camera.")) {
             if (cam) toMarker(m, c, s.cam); else m.free = false;
             ch = true;
         }
+        if (m.free && n.row("Move Camera", "", false, "Fly freely: W A S D, Q E and the mouse. Enter when it is right.", kBlue) == Menu::Enter) { g_moving = true; s.playing = false; }
         if (n.choice("Blend", m.blend, kBlends, kBlendNames, "How the camera goes on to the next marker. None: a cut. Linear: straight at an even speed. Smooth: a curve through the markers. Ease: slow start and stop.")) ch = true;
         float sp = m.speed * 100;
         if (n.number("Speed", sp, 5, 5, 400, "%.0f%%", "Speed of the recording from this marker on: slow or fast motion.")) { m.speed = sp / 100; ch = true; }
@@ -709,6 +742,7 @@ static void editScreen() {
         Menu n("clip", mx, 148, mw, 17, act);
         bool ch = false;
         if (n.row("Add Marker", "", false, "A keyframe at the playhead, with the camera as you see it now.", kYellow) == Menu::Enter) addMarker(e, c);
+        if (n.row("Move Camera", "", false, "Fly freely: W A S D, Q E and the mouse. Enter when it is right, then add a marker there.", kBlue) == Menu::Enter) { g_moving = true; s.playing = false; }
         if (n.row(s.playing ? "Pause" : "Play", "", false, "") == Menu::Enter) { s.playing = !s.playing; s.flying = false; if (s.playing && s.t >= e.out - 0.02f) s.t = e.in; }
         if (n.row("Set Start Here", fmtTime(e.in), false, "The video begins at the playhead.") == Menu::Enter && s.t < e.out - 0.2f) { e.in = s.t; ch = true; }
         if (n.row("Set End Here", fmtTime(e.out), false, "The video ends at the playhead.") == Menu::Enter && s.t > e.in + 0.2f) { e.out = s.t; ch = true; }
@@ -719,6 +753,7 @@ static void editScreen() {
         if (n.number("Clip Volume", v, 5, 0, 200, "%.0f%%")) { e.volume = v / 100; ch = true; }
         float sp = s.scrub * 100;
         if (n.number("Preview Speed", sp, 25, 25, 200, "%.0f%%", "Only while you edit.")) s.scrub = sp / 100;
+        if (n.row("Use My Car's Look", "", false, "Puts paint and parts of the car you are in, or next to, onto the same model in this clip.") == Menu::Enter) copyLook(cp);
         if (n.row("Save Project", "", false, "", s.dirty ? kRed : kGreen) == Menu::Enter) saveNow();
         bool back = n.row("Done", "", false, "Back to the project.") == Menu::Enter;
         if (ch) s.dirty = true;

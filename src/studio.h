@@ -23,6 +23,14 @@ void enter();   // takes the world over
 void leave();   // gives it back
 void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float timeScale);
 void idle();    // open, no clip on screen: the world stands still
+bool complete();  // what is in the picture now is there, dressed and in full detail (or never will be)
+struct Mine { uint64_t model = 0; car::Look look; };
+const Mine& myCar();  // the car the player was in, or the nearest, when the editor was opened
+extern bool testNoPose, testNoSettle;
+void logStrays();  // tests
+void dumpWheels(const std::string& name);
+void logCars();    // tests
+void restage();   // the clip has changed: put it up anew
 bool settled(); // everything of the shown clip is in the world
 std::string status();
 void afterTick();  // also while closed: the player's landing after leave()
@@ -70,6 +78,8 @@ void virtualMouse(int x, int y, bool relative);
 void virtualWheel(int n);
 }
 
+namespace scene { void newOwner(); }
+
 namespace exporter {
 struct Settings {
     int container = 0, codec = 0, fps = 2, height = 0, rateMode = 0, preset = 1;
@@ -93,6 +103,7 @@ void cancel();
 struct Progress { int frame = 0, frames = 0; double started = 0; std::string stage, file, error; bool done = false, ok = false; };
 Progress progress();
 bool tick(float dt);            // tick thread; true while it drives the scene
+extern std::atomic<bool> alertKey;  // vodka is to see F11 pressed: that dismisses a performance alert, which would be in the video
 void onFrame(const uint8_t* px, uint32_t pitch, int w, int h, int format, uint64_t present);  // one captured picture
 bool wantsFrame(uint64_t present);
 std::string findFfmpeg();

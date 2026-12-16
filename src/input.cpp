@@ -20,7 +20,7 @@ static DWORD(WINAPI* o_pad)(DWORD, XINPUT_STATE*);
 static bool (*o_sdlButton)(void*, int);
 static int16_t (*o_sdlAxis)(void*, int);
 
-static SHORT WINAPI hkKey(int vk) { return block ? 0 : o_key(vk); }
+static SHORT WINAPI hkKey(int vk) { return block ? (vk == VK_F11 && exporter::alertKey ? SHORT(0x8000) : 0) : o_key(vk); }
 static BOOL WINAPI hkGetPos(LPPOINT p) {
     if (!block) return o_getPos(p);
     RECT r{};  // resting in the middle: no movement to look around with
@@ -30,7 +30,31 @@ static BOOL WINAPI hkGetPos(LPPOINT p) {
     return TRUE;
 }
 static BOOL WINAPI hkSetPos(int x, int y) { return block ? TRUE : o_setPos(x, y); }
-static BOOL WINAPI hkClip(const RECT* r) { return block ? TRUE : o_clip(r); }
+// The game may keep the cursor in a small box to look around with: it is let out while the editor is open.
+static bool g_boxed;
+static RECT g_box;
+static BOOL WINAPI hkClip(const RECT* r) {
+    if (!block) return o_clip(r);
+    g_boxed = r != nullptr;
+    if (r) g_box = *r;
+    return TRUE;
+}
+static void freeCursor(bool front) {
+    static bool was;
+    if (block && front) {
+        RECT c{}, all{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
+        GetClipCursor(&c);
+        if (c.right - c.left < GetSystemMetrics(SM_CXVIRTUALSCREEN) || c.bottom - c.top < GetSystemMetrics(SM_CYVIRTUALSCREEN)) {
+            if (!was) { g_boxed = true; g_box = c; logf("cursor box %ld x %ld opened", c.right - c.left, c.bottom - c.top); }
+            o_clip(nullptr);
+        }
+        was = true;
+    } else if (!block && was) {
+        was = false;
+        if (g_boxed && front) o_clip(&g_box);
+        g_boxed = false;
+    }
+}
 static UINT WINAPI hkRaw(HRAWINPUT h, UINT cmd, LPVOID data, PUINT size, UINT hs) {
     UINT n = o_raw(h, cmd, data, size, hs);
     if (block && cmd == RID_INPUT && data && n != UINT(-1) && n >= sizeof(RAWINPUTHEADER)) {
@@ -134,6 +158,7 @@ static ImGuiKey toImgui(int vk) {
 void feed(float sx, float sy, float dt) {
     ImGuiIO& io = ImGui::GetIO();
     bool front = g_virtual || GetForegroundWindow() == g_wnd;
+    if (!g_virtual) freeCursor(front);
     static int repeatKey;
     static float repeatIn;
     BYTE ks[256] = {};

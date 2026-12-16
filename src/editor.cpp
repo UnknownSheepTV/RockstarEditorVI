@@ -5,7 +5,9 @@
 #include <sstream>
 #include <thread>
 
+static std::atomic<bool> g_dropOwner{false};
 namespace ed {
+void testUseLook();  // ui.cpp
 State s;
 
 // ---- clips in memory ----------------------------------------------------------------------------------------
@@ -137,7 +139,24 @@ static void command(const std::string& line) {
     logf("dev: %s", line.c_str());
     if (c == "open") s.wantOpen = true;
     else if (c == "close") s.wantClose = true;
+    else if (c == "owner") g_dropOwner = true;  // as if the owner thread had ended
     else if (c == "rec") rec::start();
+    else if (c == "cars") scene::logCars();
+    else if (c == "nopose") i >> scene::testNoPose;
+    else if (c == "nat") {  // any native: id, then whole numbers or (with a point) floats
+        std::string h, x;
+        i >> h;
+        game::Cells n;
+        while (i >> x) x.find('.') != x.npos ? n.add(std::stof(x)) : n.add(std::stoi(x));
+        alignas(16) uint64_t r[16] = {};
+        game::callNative(strtoull(h.c_str(), nullptr, 16), n.c, n.n, r);
+        logf("= %llX", r[0]);
+    }
+    else if (c == "wheels") { std::string n; i >> n; scene::dumpWheels(n); }
+    else if (c == "nosettle") i >> scene::testNoSettle;
+    else if (c == "restage") scene::restage();
+    else if (c == "strays") scene::logStrays();
+    else if (c == "uselook") { if (s.screen == kEdit) testUseLook(); }
     else if (c == "stop") rec::stop(true);
     else if (c == "key") { std::string k; i >> k; g_fakeKey = (int)strtol(k.c_str(), nullptr, 0); }
     else if (c == "screen") { int n; i >> n; s.screen = (Screen)n; }
@@ -241,7 +260,6 @@ static void runTick() {
             at = now; n = 0; f0 = f; p0 = render::presents;
         }
     }
-    game::serviceSpawns();
     ed::devTick();
     rec::tick();
     ed::tick(dt);
@@ -253,34 +271,49 @@ static void tickGuarded() {
         if (++faults <= 20) logf("a tick faulted (0x%08X)%s", GetExceptionCode(), faults == 20 ? ": the mod stops" : "");
     }
 }
-// Some entity flags belong to the script thread that set them, so the mod stays in one: a thread that calls in every frame.
-// Which one does changes as the game goes from loading to play, so that is watched, and the mod moves when it has to.
+static void ownerLocked() { Lock l(g_lock); game::ownerPass(); }
+static void ownerGuarded() {
+    static int faults;
+    if (faults > 20) return;
+    __try { ownerLocked(); } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (++faults <= 20) logf("an owner pass faulted (0x%08X)", GetExceptionCode());
+    }
+}
+// The mod's frame runs at the first call of each game frame, from any thread. The owner (see game.h) is the oldest thread
+// that keeps calling: scripts of places and events come and go, that one stays.
 static void hkPlayerPed(game::NativeContext* c) {
     bool idle = false;
     if (c->argc >= 0 && g_in.compare_exchange_strong(idle, true)) {
-        constexpr int WINDOW = 120;
+        constexpr int WINDOW = 60;
         struct Seen { uint32_t last = ~0u; int n = 0; };
         static std::map<uint32_t, Seen> seen;
-        static uint32_t frame = ~0u, ran = ~0u, chosen;
+        static uint32_t frame = ~0u, owner;
         static int frames;
         uint32_t f = game::call<uint32_t>(N::GET_FRAME_COUNT), th = game::call<uint32_t>(N::THIS_THREAD);
-        if (f != frame) {
+        bool first = f != frame;
+        if (first) {
             frame = f;
             if (++frames > WINDOW) {
-                uint32_t best = 0;
-                int most = 0, have = seen.count(chosen) ? seen[chosen].n : 0;
-                for (auto& t : seen) if (t.second.n > most) { most = t.second.n; best = t.first; }
-                if (best != chosen && have < WINDOW * 98 / 100 && most > have + 1 && !(have && game::spawning())) {
-                    logf("runs in script thread %u (%d of %d frames, the one before %d)", best, most, WINDOW, have);
-                    chosen = best;
+                if (g_dropOwner.exchange(false)) seen.erase(owner);
+                if (!seen.count(owner)) {
+                    uint32_t next = 0;
+                    for (auto& t : seen) if (t.second.n >= WINDOW * 2 / 5) { next = t.first; break; }
+                    if (next) {
+                        logf("script thread %u owns the mod's things (%d of %d frames)%s", next, seen[next].n, WINDOW, owner ? ", the one before has ended" : "");
+                        bool had = owner != 0;
+                        owner = next;
+                        if (had) { Lock l(g_lock); scene::newOwner(); }
+                    }
                 }
                 seen.clear();
                 frames = 1;
             }
         }
         Seen& t = seen[th];
-        if (t.last != f) { t.last = f; t.n++; }
-        if (th == chosen && f != ran) { ran = f; tickGuarded(); }
+        bool again = t.last == f;
+        if (!again) { t.last = f; t.n++; }
+        if (first && owner) tickGuarded();
+        if (th == owner && !again) ownerGuarded();
         g_in = false;
     }
     g_origPed(c);

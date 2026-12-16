@@ -2,6 +2,7 @@
 #pragma once
 #include "common.h"
 #include "pose.h"
+#include "car.h"
 
 // ---- clips ------------------------------------------------------------------------------------------------
 struct XKey { float t; V3 p; Quat q; };
@@ -12,7 +13,10 @@ struct Track {
     uintptr_t ptr = 0;  // the entity in the session it was recorded in
     uint32_t slot = 0;
     std::vector<XKey> x;
+    car::Look look;  // vehicles
+    std::vector<car::LightKey> lights;
     pose::Track pose;
+    uint32_t lightsAt(float t) const;
     bool at(float t, V3& p, Quat& q) const;  // false outside the time it was there
     float first() const { return x.empty() ? 0 : x.front().t; }
     float last() const { return x.empty() ? 0 : x.back().t; }
@@ -35,6 +39,7 @@ struct Clip : ClipInfo {
     int h = 12, m = 0, s = 0;
     uint32_t w1 = 0, w2 = 0;
     float wp = 0;
+    uint32_t version = 0;
     std::vector<CamKey> cam;
     std::vector<Track> tracks;
     CamPose gameCam(float t) const;

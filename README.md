@@ -22,7 +22,7 @@ Clips, projects, videos, settings and the log are in `mods\RockstarEditor\`.
 | `,` `.` or mouse wheel | step through time (Shift: bigger steps) |
 | M, Del | add a marker, delete the chosen one |
 | PgUp PgDn | previous, next marker. Markers can be dragged on the timeline |
-| hold right mouse, or F | free camera: W A S D, Q E, wheel = zoom, Z C X = roll, Shift fast, Alt slow |
+| Move Camera in the menu, F, or hold right mouse | free camera: W A S D, Q E, wheel = zoom, Z C X = roll, Shift fast, Alt slow |
 | H | hide the menus |
 | Ctrl+S, Esc | save the project, go back |
 
@@ -31,7 +31,7 @@ These three keys can be changed in the editor under Settings. vodka itself uses 
 ## Making a video
 1. F1, play, F1.
 2. F2 > Create New Project > Add Clip > Edit Clip.
-3. Go to a moment, hold the right mouse button and fly the camera where you want it, press M. Repeat.
+3. Go to a moment, choose Move Camera, fly where you want it, press Enter, then M to add a marker. Repeat.
 4. For each marker choose the blend to the next: None (a cut), Linear, Smooth or Ease In / Out. Also: playback speed, field of
    view, roll, look at, attach to, camera shake, focus distance.
 5. Done > Export. Choose format (MP4, MKV, MOV, WebM, AVI, PNG pictures), codec, resolution, frame rate, bitrate or quality,
@@ -44,8 +44,11 @@ samples take proportionally longer. Turn vodka's frame generation off for export
 - The world is recorded, not the game's state: people, their body movement, vehicles, time of day and weather. Not recorded:
   things in hands, loose objects, explosions, particles, damage.
 - Body movement is kept for the 24 nearest people, and a clip ends after 3 minutes (both in Settings).
-- A clip opened after a restart gets newly made people and vehicles: right model, place and movement, but clothes and
-  paint can differ.
+- A clip opened after a restart gets newly made people and vehicles: right model, place and movement, but clothes can
+  differ. Vehicles keep their paint, parts, number plate and lights. Clips from before that was recorded have none of
+  these: get in your car, open the editor and choose Use My Car's Look in the clip's menu.
+- When graphics memory is full the game may keep vehicles in low detail. An export waits a few seconds for each one near
+  the camera, then goes on; lower texture settings help.
 - Keyboard and mouse only in the editor.
 - Another game version: the mod checks the game at start and stays off if it does not match.
 
@@ -56,7 +59,7 @@ CMake and Visual Studio 2022: `cmake -B build -A x64`, `cmake --build build --co
 GPL-3.0, see LICENSE. Built on what these projects worked out: [REPlus](https://github.com/crxhvrd/REPlus) and
 [Extended Video Export](https://github.com/ali-alidoust/gta5-extended-video-export) (export design),
 [menyoo-dx12](https://github.com/joeplenty/menyoo-dx12) (loading under vodka), Z-ROX in GTA6Lens (engine functions),
-ViceHook, ScriptHook VI and Kerosene (creating entities through the scripts' natives), VISE (native names), vodka.
+[ViceHook](third_party/vicehook) (MIT, (c) 2026 Ethan Aldrich; vehicle parts, natives), ScriptHook VI and Kerosene (creating entities through the scripts' natives), VISE (native names), vodka.
 Uses [Dear ImGui](https://github.com/ocornut/imgui) and [MinHook](https://github.com/TsudaKageyu/minhook), and [FFmpeg](https://ffmpeg.org) (installed separately) to write the videos.
 
 Not affiliated with Rockstar Games or Take-Two. No game files are included.

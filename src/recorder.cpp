@@ -10,7 +10,7 @@ struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; bool
 static std::shared_ptr<Clip> g_clip;
 static std::vector<Live> g_live;
 static std::vector<audio::Cut> g_cuts;
-static double g_start, g_lastTick, g_lastScan, g_lastPose;
+static double g_start, g_lastTick, g_lastScan, g_lastPose, g_lastLights;
 static float g_t;
 static bool g_wantStart;
 static int g_wantStop;  // 1 save, 2 throw away
@@ -40,7 +40,7 @@ static void begin() {
     g_cuts.clear();
     g_t = 0;
     g_start = g_lastTick = nowSec();
-    g_lastScan = g_lastPose = 0;
+    g_lastScan = g_lastPose = g_lastLights = 0;
     if (g_cfg.recordAudio) audio::startCapture();
     render::requestThumbnail();
     logf("recording started");
@@ -135,6 +135,8 @@ void tick() {
     float fov = call<float>(N::FINAL_CAM_FOV);
     if (finite3(cp) && finite3(cr)) g_clip->cam.push_back({g_t, cp, quatFromEuler(cr), fov > 1 && fov < 170 ? fov : 50.f});
 
+    bool lightTime = g_t - g_lastLights > 0.08 || g_lastLights == 0;
+    if (lightTime) g_lastLights = g_t + 1e-6;
     // the poses of the last frame and the places it was drawn at belong together
     for (size_t i = 0; i < g_live.size();) {
         Live& l = g_live[i];
@@ -145,6 +147,8 @@ void tick() {
         transformOf(l.ptr, k.p, k.q);
         if (length(k.p - cp) > g_cfg.radius * 1.4f && l.ptr != localPed()) { drop(i); continue; }
         t.x.push_back(k);
+        if (t.type && t.look.parts.empty() && g_t - t.x.front().t < 3) car::read(l.ptr, t.look);  // a new one gets its parts late
+        if (t.type && lightTime) { uint32_t on = car::lights(l.ptr); if (t.lights.empty() || t.lights.back().on != on) t.lights.push_back({g_t, on}); }
         if (pose::takeCapture(l.pose, g_frame)) t.pose.add(g_t, g_frame);
         i++;
     }

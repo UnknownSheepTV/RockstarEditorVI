@@ -1,5 +1,6 @@
 // Rockstar Editor VI - shared types, logging, paths, settings.
 #pragma once
+#include <functional>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif

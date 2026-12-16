@@ -2,7 +2,9 @@
 #pragma once
 #include "common.h"
 
+struct Site;
 namespace game {
+bool siteOk(const Site& s);  // the expected bytes are there
 extern uint8_t* base;  // the title image, null until found
 extern bool known;     // this is build 1.0.2.1 and every function used starts with the expected bytes
 
@@ -67,8 +69,12 @@ void releaseModel(uint16_t req);
 int beginSpawn(Pool p, uint64_t model, V3 at, float heading);  // 0: refused
 int pollSpawn(int id, uintptr_t* out);  // 0 not yet, 1 there, -1 failed
 void dropSpawn(int id);                 // not wanted any more: deleted once it is there
-void serviceSpawns();                   // every tick
-bool spawning();                        // some are under way
+void serviceSpawns();                   // in the owner's pass
+
+// Cameras, focus, mission entities and create tasks belong to the script thread that made them and go when it ends. The
+// mod's frame runs in whichever thread calls first; what must belong to somebody is handed to the owner, a lasting one.
+void own(std::function<void()> f);      // done in the owner thread, in order, this frame or soon
+void ownerPass();                       // from the owner thread
 void deleteEntity(uintptr_t ent, Pool p);
 void noPopulationNow();   // no new ambient peds and vehicles this frame
 }  // namespace game
@@ -92,6 +98,7 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     ENTITY_EXISTS = 0xD1F0E9882BD42914, DELETE_PED = 0x066C9A3A33F10EBF, DELETE_VEHICLE = 0x73B58F071DF56F62,
     CLEAR_TASKS_NOW = 0x834CDF67555CB075, BLOCK_EVENTS = 0x9268240B607556B2, CAN_RAGDOLL = 0xA95AB1D54ED7C88F,
     DISABLE_CONTROL = 0xF863094301664992, EVERYONE_IGNORE = 0x76DA47ADCB9CF589, POLICE_IGNORE = 0x3CDC5451252F7504,
+    NO_ROAD_POPULATION = 0x577DA37A39233D5C, ROAD_POPULATION = 0x1ADD715E436F420B,
     IS_IN_VEHICLE = 0xE2DA35F466854298, IS_SCREEN_FADED_OUT = 0x20D007B80AB8D37F,
     MINIMAP_OVERRIDE = 0xA1EA197B49682366, IS_ENTITY_DEAD = 0x18AFB44582A4E077;
 }

@@ -61,11 +61,21 @@ int main() {
     };
     same(t.pose);
     printf("pose: %.0f bytes each of %d bones\n", t.pose.data.size() / 60.0, 137);
+    t.look.parts = {3, 7, 0xF2345678};
+    t.look.kit = 5;
+    memcpy(t.look.plate, "SHEEP 17", 8);
+    t.lights = {{0.5f, 1}, {2, 3}, {3, 0}};
     c.tracks.push_back(t);
     CHECK(saveClip(c));
     auto l = loadClip("selftest");
     CHECK(l && l->name == c.name && l->tracks.size() == 1 && l->cam.size() == 101);
     if (l) same(l->tracks[0].pose);
+    if (l) { auto& k = l->tracks[0]; CHECK(k.look == t.look && k.lightsAt(0) == 1 && k.lightsAt(2.5f) == 3 && k.lightsAt(9) == 0); }
+    for (auto& i : listClips()) if (i.id != "selftest") {  // whatever else lies there, of any version
+        auto o = loadClip(i.id);
+        CHECK(o && !o->tracks.empty());
+        if (o) printf("clip %s: version %u, %zu tracks, %.1f s\n", i.id.c_str(), o->version, o->tracks.size(), o->duration);
+    }
     CHECK(near3(c.gameCam(2.55f).pos, {25.5f, 0, 0}, 1e-2f));
 
     // timeline: half speed from 2 s to 4 s
