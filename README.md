@@ -1,0 +1,62 @@
+# Rockstar Editor VI
+
+A standalone Rockstar Editor for GTA VI: record what happens, then film it again with your own cameras and render it to
+a video. For the Xbox Series build 1.0.2.1 run by vodka. It changes no game files.
+
+## Install
+Put `RockstarEditor.dll` in vodka's `mods` folder (here `C:\GTA 6\vodka\mods`) and start the game. Export needs FFmpeg:
+it is found on the PATH, in `C:\Program Files\FFmpeg`, or as `ffmpeg.exe` next to the DLL. To remove the mod, delete the DLL.
+
+Clips, projects, videos, settings and the log are in `mods\RockstarEditor\`.
+
+## Keys
+| In the game | |
+|---|---|
+| F1 | start recording; again to stop and save |
+| F3 | stop without saving |
+| F7 | open or close the editor |
+
+| In the clip editor | |
+|---|---|
+| Space | play, pause |
+| `,` `.` or mouse wheel | step through time (Shift: bigger steps) |
+| M, Del | add a marker, delete the chosen one |
+| PgUp PgDn | previous, next marker. Markers can be dragged on the timeline |
+| hold right mouse, or F | free camera: W A S D, Q E, wheel = zoom, Z C X = roll, Shift fast, Alt slow |
+| H | hide the menus |
+| Ctrl+S, Esc | save the project, go back |
+
+The F keys can be changed in `mods\RockstarEditor\config.ini`.
+
+## Making a video
+1. F1, play, F1.
+2. F7 > Create New Project > Add Clip > Edit Clip.
+3. Go to a moment, hold the right mouse button and fly the camera where you want it, press M. Repeat.
+4. For each marker choose the blend to the next: None (a cut), Linear, Smooth or Ease In / Out. Also: playback speed, field of
+   view, roll, look at, attach to, camera shake, focus distance.
+5. Done > Export. Choose format (MP4, MKV, MOV, WebM, AVI, PNG pictures), codec, resolution, frame rate, bitrate or quality,
+   and motion blur (samples per frame and shutter angle).
+
+The game is stepped frame by frame during an export, so the video is even however slowly the game runs. More motion blur
+samples take proportionally longer. Turn vodka's frame generation off for exports.
+
+## Limits
+- The world is recorded, not the game's state: people, their body movement, vehicles, time of day and weather. Not recorded:
+  things in hands, loose objects, explosions, particles, damage.
+- Body movement is kept for the 24 nearest people, and a clip ends after 3 minutes (both in Settings).
+- A clip opened after a restart gets newly made people and vehicles: right model, place and movement, but clothes and
+  paint can differ.
+- Keyboard and mouse only in the editor.
+- Another game version: the mod checks the game at start and stays off if it does not match.
+
+## Build
+CMake and Visual Studio 2022: `cmake -B build -A x64`, `cmake --build build --config Release`. Tests: targets `selftest` and `exportsim`.
+
+## Credits
+GPL-3.0, see LICENSE. Built on what these projects worked out: [REPlus](https://github.com/crxhvrd/REPlus) and
+[Extended Video Export](https://github.com/ali-alidoust/gta5-extended-video-export) (export design),
+[menyoo-dx12](https://github.com/joeplenty/menyoo-dx12) (loading under vodka), Z-ROX in GTA6Lens (engine functions),
+ViceHook, ScriptHook VI and Kerosene (creating entities through the scripts' natives), VISE (native names), vodka.
+Uses [Dear ImGui](https://github.com/ocornut/imgui) and [MinHook](https://github.com/TsudaKageyu/minhook), and [FFmpeg](https://ffmpeg.org) (installed separately) to write the videos.
+
+Not affiliated with Rockstar Games or Take-Two. No game files are included.

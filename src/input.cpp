@@ -1,0 +1,190 @@
+// Keyboard and mouse for the editor, and keeping them from the game while it is open.
+#include "studio.h"
+#include <xinput.h>
+#include "MinHook.h"
+#include "imgui.h"
+
+namespace input {
+std::atomic<bool> block{false};
+static HWND g_wnd;
+static WNDPROC g_proc;
+static std::atomic<int> g_wheel{0};
+static bool g_down[256], g_edge[256];
+
+static SHORT(WINAPI* o_key)(int) = GetAsyncKeyState;
+static BOOL(WINAPI* o_getPos)(LPPOINT) = GetCursorPos;
+static BOOL(WINAPI* o_setPos)(int, int) = SetCursorPos;
+static BOOL(WINAPI* o_clip)(const RECT*) = ClipCursor;
+static UINT(WINAPI* o_raw)(HRAWINPUT, UINT, LPVOID, PUINT, UINT) = GetRawInputData;
+static DWORD(WINAPI* o_pad)(DWORD, XINPUT_STATE*);
+static bool (*o_sdlButton)(void*, int);
+static int16_t (*o_sdlAxis)(void*, int);
+
+static SHORT WINAPI hkKey(int vk) { return block ? 0 : o_key(vk); }
+static BOOL WINAPI hkGetPos(LPPOINT p) {
+    if (!block) return o_getPos(p);
+    RECT r{};  // resting in the middle: no movement to look around with
+    GetClientRect(g_wnd, &r);
+    *p = {r.right / 2, r.bottom / 2};
+    ClientToScreen(g_wnd, p);
+    return TRUE;
+}
+static BOOL WINAPI hkSetPos(int x, int y) { return block ? TRUE : o_setPos(x, y); }
+static BOOL WINAPI hkClip(const RECT* r) { return block ? TRUE : o_clip(r); }
+static UINT WINAPI hkRaw(HRAWINPUT h, UINT cmd, LPVOID data, PUINT size, UINT hs) {
+    UINT n = o_raw(h, cmd, data, size, hs);
+    if (block && cmd == RID_INPUT && data && n != UINT(-1) && n >= sizeof(RAWINPUTHEADER)) {
+        auto r = (RAWINPUT*)data;
+        if (r->header.dwType == RIM_TYPEMOUSE) { r->data.mouse.lLastX = r->data.mouse.lLastY = 0; r->data.mouse.ulButtons = 0; r->data.mouse.usFlags = MOUSE_MOVE_RELATIVE; }
+        else if (r->header.dwType == RIM_TYPEKEYBOARD) { r->data.keyboard.VKey = 0xFF; r->data.keyboard.Flags = RI_KEY_BREAK; }
+    }
+    return n;
+}
+static DWORD WINAPI hkPad(DWORD i, XINPUT_STATE* s) {
+    DWORD r = o_pad(i, s);
+    if (block && r == ERROR_SUCCESS) memset(&s->Gamepad, 0, sizeof s->Gamepad);
+    return r;
+}
+static bool hkSdlButton(void* g, int b) { bool v = o_sdlButton(g, b); return block ? false : v; }
+static int16_t hkSdlAxis(void* g, int a) { int16_t v = o_sdlAxis(g, a); return block ? 0 : v; }
+
+// Test input (config.ini [dev]): a mouse and keyboard of the mod's own, so a test leaves the real ones alone.
+static std::atomic<bool> g_virtual{false};
+static std::atomic<double> g_vUntil[256];
+static std::atomic<int> g_vx{0}, g_vy{0};
+void virtualKey(int vk, double seconds) { g_virtual = true; if (vk > 0 && vk < 256) g_vUntil[vk] = seconds > 0 ? nowSec() + seconds : 0; }
+void virtualMouse(int x, int y, bool relative) { g_virtual = true; g_vx = relative ? g_vx + x : x; g_vy = relative ? g_vy + y : y; }
+void virtualWheel(int n) { g_wheel += n * 120; }
+static bool isDown(int vk) { return g_virtual ? nowSec() < g_vUntil[vk] : (o_key(vk) & 0x8000) != 0; }
+static void mouseAt(POINT* p) {
+    if (!g_virtual) { o_getPos(p); return; }
+    *p = {g_vx, g_vy};
+    ClientToScreen(g_wnd, p);
+}
+static void putMouse(POINT p) {
+    if (!g_virtual) { o_setPos(p.x, p.y); return; }
+    ScreenToClient(g_wnd, &p);
+    g_vx = p.x; g_vy = p.y;
+}
+
+template <class F> static void hook(void* target, F* det, F** orig, const char* name) {
+    if (!target) return;
+    MH_STATUS s = MH_CreateHook(target, (void*)det, (void**)orig);
+    if (s == MH_OK) s = MH_EnableHook(target);
+    if (s != MH_OK) logf("input hook %s: %s", name, MH_StatusToString(s));
+}
+void install() {
+    HMODULE u = GetModuleHandleW(L"user32.dll");
+    auto p = [](HMODULE m, const char* n) { return m ? (void*)GetProcAddress(m, n) : nullptr; };
+    hook(p(u, "GetAsyncKeyState"), hkKey, &o_key, "GetAsyncKeyState");
+    hook(p(u, "GetCursorPos"), hkGetPos, &o_getPos, "GetCursorPos");
+    hook(p(u, "SetCursorPos"), hkSetPos, &o_setPos, "SetCursorPos");
+    hook(p(u, "ClipCursor"), hkClip, &o_clip, "ClipCursor");
+    hook(p(u, "GetRawInputData"), hkRaw, &o_raw, "GetRawInputData");
+    HMODULE sdl = GetModuleHandleW(L"SDL3.dll");
+    hook(p(sdl, "SDL_GetGamepadButton"), hkSdlButton, &o_sdlButton, "SDL_GetGamepadButton");
+    hook(p(sdl, "SDL_GetGamepadAxis"), hkSdlAxis, &o_sdlAxis, "SDL_GetGamepadAxis");
+    for (auto n : {L"xinput1_4.dll", L"xinput9_1_0.dll", L"xinput1_3.dll"})
+        if (void* f = p(GetModuleHandleW(n), "XInputGetState")) { hook(f, hkPad, &o_pad, "XInputGetState"); break; }
+}
+
+static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (block) {
+        switch (m) {
+        case WM_MOUSEWHEEL: g_wheel += GET_WHEEL_DELTA_WPARAM(w); return 0;
+        case WM_SETCURSOR: SetCursor(nullptr); return TRUE;
+        case WM_SYSKEYDOWN:
+            if (w == VK_F4) break;
+            return 0;
+        case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR:
+        case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_RBUTTONDOWN: case WM_RBUTTONUP:
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+        case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK: case WM_MOUSEHWHEEL: return 0;
+        case WM_INPUT: return DefWindowProcW(h, m, w, l);
+        }
+    }
+    return CallWindowProcW(g_proc, h, m, w, l);
+}
+void attach(HWND w) {
+    if (!w || g_wnd == w) return;
+    g_wnd = w;
+    g_proc = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)&proc);
+    logf("window %p: input attached%s", w, g_proc ? "" : " FAILED");
+}
+
+static ImGuiKey toImgui(int vk) {
+    if (vk >= 'A' && vk <= 'Z') return ImGuiKey(ImGuiKey_A + vk - 'A');
+    if (vk >= '0' && vk <= '9') return ImGuiKey(ImGuiKey_0 + vk - '0');
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return ImGuiKey(ImGuiKey_Keypad0 + vk - VK_NUMPAD0);
+    if (vk >= VK_F1 && vk <= VK_F12) return ImGuiKey(ImGuiKey_F1 + vk - VK_F1);
+    switch (vk) {
+    case VK_TAB: return ImGuiKey_Tab; case VK_LEFT: return ImGuiKey_LeftArrow; case VK_RIGHT: return ImGuiKey_RightArrow;
+    case VK_UP: return ImGuiKey_UpArrow; case VK_DOWN: return ImGuiKey_DownArrow; case VK_PRIOR: return ImGuiKey_PageUp;
+    case VK_NEXT: return ImGuiKey_PageDown; case VK_HOME: return ImGuiKey_Home; case VK_END: return ImGuiKey_End;
+    case VK_INSERT: return ImGuiKey_Insert; case VK_DELETE: return ImGuiKey_Delete; case VK_BACK: return ImGuiKey_Backspace;
+    case VK_SPACE: return ImGuiKey_Space; case VK_RETURN: return ImGuiKey_Enter; case VK_ESCAPE: return ImGuiKey_Escape;
+    case VK_LCONTROL: return ImGuiKey_LeftCtrl; case VK_RCONTROL: return ImGuiKey_RightCtrl;
+    case VK_LSHIFT: return ImGuiKey_LeftShift; case VK_RSHIFT: return ImGuiKey_RightShift;
+    case VK_LMENU: return ImGuiKey_LeftAlt; case VK_RMENU: return ImGuiKey_RightAlt;
+    case VK_OEM_COMMA: return ImGuiKey_Comma; case VK_OEM_PERIOD: return ImGuiKey_Period; case VK_OEM_MINUS: return ImGuiKey_Minus; case VK_OEM_PLUS: return ImGuiKey_Equal;
+    }
+    return ImGuiKey_None;
+}
+
+void feed(float sx, float sy, float dt) {
+    ImGuiIO& io = ImGui::GetIO();
+    bool front = g_virtual || GetForegroundWindow() == g_wnd;
+    static int repeatKey;
+    static float repeatIn;
+    BYTE ks[256] = {};
+    for (int vk = 1; vk < 255; vk++) {
+        bool d = front && isDown(vk);
+        g_edge[vk] = d && !g_down[vk];
+        g_down[vk] = d;
+        if (d) ks[vk] = 0x80;
+    }
+    ks[VK_CAPITAL] = GetKeyState(VK_CAPITAL) & 1;
+    if (!block) { if (io.MouseDrawCursor) { io.MouseDrawCursor = false; io.ClearInputKeys(); io.ClearInputMouse(); } g_wheel = 0; return; }
+    io.AddKeyEvent(ImGuiMod_Ctrl, g_down[VK_CONTROL]);
+    io.AddKeyEvent(ImGuiMod_Shift, g_down[VK_SHIFT]);
+    io.AddKeyEvent(ImGuiMod_Alt, g_down[VK_MENU]);
+    for (int vk = 8; vk < 255; vk++) {
+        ImGuiKey k = toImgui(vk);
+        if (k != ImGuiKey_None) io.AddKeyEvent(k, g_down[vk]);
+        bool type = g_edge[vk];
+        if (type) { repeatKey = vk; repeatIn = 0.45f; }
+        else if (vk == repeatKey && g_down[vk] && (repeatIn -= dt) <= 0) { type = true; repeatIn = 0.035f; }
+        if (type && (!g_down[VK_CONTROL] || g_down[VK_RMENU])) {
+            wchar_t b[8];
+            int n = ToUnicode(vk, MapVirtualKeyW(vk, MAPVK_VK_TO_VSC), ks, b, 8, 4);
+            for (int i = 0; i < n; i++) if (b[i] >= 32 && b[i] != 127) io.AddInputCharacterUTF16(b[i]);
+        }
+    }
+    static const int mb[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON};
+    for (int i = 0; i < 3; i++) io.AddMouseButtonEvent(i, g_down[mb[i]]);
+    POINT p;
+    mouseAt(&p);
+    if (ScreenToClient(g_wnd, &p)) io.AddMousePosEvent(p.x * sx, p.y * sy);
+    if (int w = g_wheel.exchange(0)) io.AddMouseWheelEvent(0, w / 120.f);
+    io.MouseDrawCursor = front;
+}
+bool pressed(int vk) { return vk > 0 && vk < 256 && g_edge[vk]; }
+bool down(int vk) { return vk > 0 && vk < 256 && g_down[vk]; }
+
+bool mouseLook(bool on, float& dx, float& dy) {
+    static bool was;
+    static POINT home;
+    dx = dy = 0;
+    if (!on) { was = false; return false; }
+    POINT p;
+    mouseAt(&p);
+    RECT r{};
+    GetClientRect(g_wnd, &r);
+    POINT c{r.right / 2, r.bottom / 2};
+    ClientToScreen(g_wnd, &c);
+    if (was) { dx = float(p.x - c.x); dy = float(p.y - c.y); }
+    was = true;
+    putMouse(c);
+    return true;
+}
+}  // namespace input
