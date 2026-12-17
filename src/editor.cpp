@@ -75,6 +75,7 @@ void tick(float dt) {
                 s.screen = kMain;
                 s.clipsStale = s.projectsStale = true;
                 input::block = true;
+                input::opened();
             }
         }
     }
@@ -180,6 +181,8 @@ static void command(const std::string& line) {
     else if (c == "play") s.playing = true;
     else if (c == "pause") s.playing = false;
     else if (c == "vk") { std::string k; double d = 0.12; i >> k >> d; input::virtualKey((int)strtol(k.c_str(), nullptr, 0), d); }
+    else if (c == "okey") { std::string k; double d = 0.2; i >> k >> d; input::otherKey((int)strtol(k.c_str(), nullptr, 0), d); }
+    else if (c == "post") { std::string k; i >> k; input::postKey((int)strtol(k.c_str(), nullptr, 0)); }
     else if (c == "mouse") { int x, y; i >> x >> y; input::virtualMouse(x, y, false); }
     else if (c == "look") { int x, y; i >> x >> y; input::virtualMouse(x, y, true); }
     else if (c == "wheel") { int n; i >> n; input::virtualWheel(n); }
@@ -238,8 +241,10 @@ void devTick() { devCommands(); }
 }  // namespace ed
 namespace ed { void devTick(); }
 
-// ---- the tick: PLAYER_PED_ID is called by the game's scripts every frame ----------------------------------------------
-static game::Handler g_origPed;
+// ---- the tick: the game's scripts call PLAYER_PED_ID every frame, nearly always; the other two stand in when none does ----------------------------------------------
+static game::Handler g_orig[3];
+constexpr uint64_t kTickers[3] = {N::PLAYER_PED_ID, N::GET_GAME_TIMER, N::GET_FRAME_TIME};
+static int g_firstBy[3];  // tests: which of them began the frames
 static std::atomic<bool> g_in{false};
 
 static void runTick() {
@@ -256,7 +261,9 @@ static void runTick() {
         n++;
         if (now - at > 5) {
             uint32_t f = game::call<uint32_t>(N::GET_FRAME_COUNT);
-            logf("rate: %u game frames, %d ticks, %llu presents in %.1f s", f - f0, n, render::presents - p0, now - at);
+            logf("rate: %u game frames, %d ticks, %llu presents in %.1f s; %s", f - f0, n, render::presents - p0, now - at, scene::spent(n).c_str());
+            logf("rate by: %d %d %d", g_firstBy[0], g_firstBy[1], g_firstBy[2]);
+            for (int& i : g_firstBy) i = 0;
             at = now; n = 0; f0 = f; p0 = render::presents;
         }
     }
@@ -281,42 +288,43 @@ static void ownerGuarded() {
 }
 // The mod's frame runs at the first call of each game frame, from any thread. The owner (see game.h) is the oldest thread
 // that keeps calling: scripts of places and events come and go, that one stays.
-static void hkPlayerPed(game::NativeContext* c) {
-    bool idle = false;
-    if (c->argc >= 0 && g_in.compare_exchange_strong(idle, true)) {
-        constexpr int WINDOW = 60;
-        struct Seen { uint32_t last = ~0u; int n = 0; };
-        static std::map<uint32_t, Seen> seen;
-        static uint32_t frame = ~0u, owner;
-        static int frames;
-        uint32_t f = game::call<uint32_t>(N::GET_FRAME_COUNT), th = game::call<uint32_t>(N::THIS_THREAD);
-        bool first = f != frame;
-        if (first) {
-            frame = f;
-            if (++frames > WINDOW) {
-                if (g_dropOwner.exchange(false)) seen.erase(owner);
-                if (!seen.count(owner)) {
-                    uint32_t next = 0;
-                    for (auto& t : seen) if (t.second.n >= WINDOW * 2 / 5) { next = t.first; break; }
-                    if (next) {
-                        logf("script thread %u owns the mod's things (%d of %d frames)%s", next, seen[next].n, WINDOW, owner ? ", the one before has ended" : "");
-                        bool had = owner != 0;
-                        owner = next;
-                        if (had) { Lock l(g_lock); scene::newOwner(); }
-                    }
+static void onCall(int by) {
+    constexpr int WINDOW = 60;
+    struct Seen { uint32_t last = ~0u; int n = 0; };
+    static std::map<uint32_t, Seen> seen;
+    static uint32_t frame = ~0u, owner;
+    static int frames;
+    uint32_t f = game::call<uint32_t>(N::GET_FRAME_COUNT), th = game::call<uint32_t>(N::THIS_THREAD);
+    bool first = f != frame;
+    if (first) {
+        g_firstBy[by]++;
+        frame = f;
+        if (++frames > WINDOW) {
+            if (g_dropOwner.exchange(false)) seen.erase(owner);
+            if (!seen.count(owner)) {
+                uint32_t next = 0;
+                for (auto& t : seen) if (t.second.n >= WINDOW * 2 / 5) { next = t.first; break; }
+                if (next) {
+                    logf("script thread %u owns the mod's things (%d of %d frames)%s", next, seen[next].n, WINDOW, owner ? ", the one before has ended" : "");
+                    bool had = owner != 0;
+                    owner = next;
+                    if (had) { Lock l(g_lock); scene::newOwner(); }
                 }
-                seen.clear();
-                frames = 1;
             }
+            seen.clear();
+            frames = 1;
         }
-        Seen& t = seen[th];
-        bool again = t.last == f;
-        if (!again) { t.last = f; t.n++; }
-        if (first && owner) tickGuarded();
-        if (th == owner && !again) ownerGuarded();
-        g_in = false;
     }
-    g_origPed(c);
+    Seen& t = seen[th];
+    bool again = t.last == f;
+    if (!again) { t.last = f; t.n++; }
+    if (first && owner) tickGuarded();
+    if (th == owner && !again) ownerGuarded();
+}
+template <int I> static void hkTicker(game::NativeContext* c) {
+    bool idle = false;
+    if (c->argc >= 0 && g_in.compare_exchange_strong(idle, true)) { onCall(I); g_in = false; }
+    g_orig[I](c);
 }
 
 static DWORD WINAPI startThread(void*) {
@@ -325,10 +333,15 @@ static DWORD WINAPI startThread(void*) {
     if (!game::waitForImage()) return 0;
     void* t = game::nativeHandler(N::PLAYER_PED_ID);
     if (!t || !game::nativeHandler(N::GET_FRAME_COUNT) || !game::nativeHandler(N::THIS_THREAD)) { logf("the tick natives are missing: the mod stays off"); return 0; }
-    if (game::known) { pose::install(); scene::installHudHook(); }
-    MH_STATUS s = MH_CreateHook(t, (void*)&hkPlayerPed, (void**)&g_origPed);
-    if (s == MH_OK) { game::replaceNative(N::PLAYER_PED_ID, (void*)g_origPed); s = MH_EnableHook(t); }
-    logf("tick hook: %s", MH_StatusToString(s));
+    if (game::known) pose::install();
+    void* const hooks[3] = {(void*)&hkTicker<0>, (void*)&hkTicker<1>, (void*)&hkTicker<2>};
+    for (int i = 0; i < 3; i++) {
+        void* h = game::nativeHandler(kTickers[i]);
+        if (!h) continue;
+        MH_STATUS s = MH_CreateHook(h, hooks[i], (void**)&g_orig[i]);
+        if (s == MH_OK) { game::replaceNative(kTickers[i], (void*)g_orig[i]); s = MH_EnableHook(h); }
+        logf("tick hook %d: %s", i + 1, MH_StatusToString(s));
+    }
     notify("Rockstar Editor VI ready");
     return 0;
 }

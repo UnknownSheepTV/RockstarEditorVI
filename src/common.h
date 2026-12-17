@@ -59,6 +59,7 @@ struct Config {
     int keyRecord = VK_F1, keyCancel = VK_F3, keyEditor = VK_F2;
     float poseRate = 30;  // body poses per second
     int maxPeds = 24;     // peds whose body is recorded, nearest first
+    int maxVehicles = 100;
     float radius = 120;   // metres around the camera
     int maxSeconds = 180;
     int maxMemoryMB = 3000;

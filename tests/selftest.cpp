@@ -120,6 +120,40 @@ int main() {
             CHECK(worst < 0.25f);
         }
     }
+    // a clock read too early or too late is put right, and a car that came late was there before
+    {
+        Clip k;
+        k.name = "jitter";
+        k.duration = 8;
+        for (int v = 0; v < 3; v++) { Track a; a.type = 1; k.tracks.push_back(a); }
+        std::vector<float> real;
+        float at = 0, off = 0;
+        for (int i = 0; at < 8; i++) {
+            at += 0.045f + 0.003f * rnd();
+            off = 0.006f * rnd();
+            real.push_back(at);
+            k.cam.push_back({at + off, {at * 30, 0, 2}, {}, 50});
+            k.tracks[0].x.push_back({at + off, {at * 30, 5, 0}, {}});
+            k.tracks[1].x.push_back({at + off, {200 - at * 12, 10, 0}, {}});
+            if (at > 4) k.tracks[2].x.push_back({at + off, {125, 15, 0}, {}});
+        }
+        auto worst = [&] { float w = 0; for (size_t i = 10; i + 10 < real.size(); i++) { float s = (k.tracks[0].x[i].t - k.tracks[0].x[i - 1].t) - (real[i] - real[i - 1]); w = std::max(w, std::abs(s)); } return w * 1000; };
+        float before = worst();
+        steadyTimes(k);
+        printf("frame times off by up to %.2f ms, then %.2f ms\n", before, worst());
+        CHECK(worst() < 1.2f && worst() < before / 5);
+        V3 a;
+        Quat b;
+        CHECK(!k.tracks[2].at(2, a, b));
+        extendTracks(k);
+        CHECK(k.tracks[2].at(2, a, b) && near3(a, {125, 15, 0}) && k.tracks[2].begin() < 0.3f);
+        // the way between two places is smooth
+        V3 p0, p1, p2;
+        float jump = 0;
+        for (float s = 1; s < 7; s += 0.004f) if (k.tracks[0].at(s, p0, b) && k.tracks[0].at(s + 0.004f, p1, b) && k.tracks[0].at(s + 0.008f, p2, b)) jump = std::max(jump, length(p2 - p1 - (p1 - p0)) / 0.004f);
+        printf("speed jump on the way %.2f m/s of 30\n", jump);
+        CHECK(jump < 0.6f);
+    }
     // look at and attach follow the target
     e.marks.resize(1);
     e.marks[0].t = 1;

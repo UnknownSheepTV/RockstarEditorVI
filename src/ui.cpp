@@ -926,6 +926,7 @@ static void settingsScreen() {
     };
     m.number("Body Poses per Second", g_cfg.poseRate, 5, 5, 120, "%.0f", "How often bodies are recorded. Movement in between is blended. More makes larger clips.");
     m.number("People Recorded", g_cfg.maxPeds, 1, 1, 60, "", "The nearest people. More makes larger clips.");
+    m.number("Vehicles Recorded", g_cfg.maxVehicles, 5, 5, 150, "", "The nearest vehicles.");
     m.number("Recording Distance", g_cfg.radius, 10, 10, 1000, "%.0f m", "Around the camera.");
     m.number("Longest Recording", g_cfg.maxSeconds, 15, 5, 1800, " s", "");
     m.toggle("Record Sound", g_cfg.recordAudio, "The game's sound, for preview and export.");

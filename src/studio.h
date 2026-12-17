@@ -26,6 +26,7 @@ void idle();    // open, no clip on screen: the world stands still
 bool complete();  // what is in the picture now is there, dressed and in full detail (or never will be)
 struct Mine { uint64_t model = 0; car::Look look; };
 const Mine& myCar();  // the car the player was in, or the nearest, when the editor was opened
+std::string spent(int ticks);
 extern bool testNoPose, testNoSettle;
 void logStrays();  // tests
 void dumpWheels(const std::string& name);
@@ -35,7 +36,6 @@ bool settled(); // everything of the shown clip is in the world
 std::string status();
 void afterTick();  // also while closed: the player's landing after leave()
 extern std::atomic<bool> hideHud;
-void installHudHook();
 }
 
 namespace audio {
@@ -68,6 +68,7 @@ void setCapture(bool on);
 namespace input {
 void install();
 void attach(HWND w);
+void opened();                        // the editor is there: other mods' menus go away
 void feed(float scaleX, float scaleY, float dt);  // present thread: keyboard and mouse to ImGui
 bool pressed(int vk);                 // went down since the last feed, the game window in front
 bool down(int vk);
@@ -76,6 +77,8 @@ bool mouseLook(bool on, float& dx, float& dy);  // relative mouse while on
 void virtualKey(int vk, double seconds);        // tests only
 void virtualMouse(int x, int y, bool relative);
 void virtualWheel(int n);
+void otherKey(int vk, double seconds);            // for another mod alone (Menyoo), as if the game were in front
+void postKey(int vk);
 }
 
 namespace scene { void newOwner(); }

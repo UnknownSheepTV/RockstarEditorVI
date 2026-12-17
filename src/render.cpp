@@ -34,12 +34,11 @@ static void* origOf(void* obj, int slot) {
 static void patch(void* obj, int slot, void* fn) {
     void** vt = *(void***)obj;
     std::lock_guard<std::mutex> l(g_patchLock);
-    if (vt[slot] == fn) return;
+    // Once only: if it is another mod's by now, that one calls this one. On top of it again, the two would call each other for ever.
+    for (auto& p : g_patches) if (p.vt == vt && p.slot == slot) return;
     DWORD old;
     if (!VirtualProtect(&vt[slot], 8, PAGE_EXECUTE_READWRITE, &old)) { logf("a vtable can't be changed (%lu)", GetLastError()); return; }
-    bool have = false;
-    for (auto& p : g_patches) if (p.vt == vt && p.slot == slot) { p.orig = vt[slot]; have = true; }
-    if (!have) g_patches.push_back({vt, slot, vt[slot]});
+    g_patches.push_back({vt, slot, vt[slot]});
     vt[slot] = fn;
     VirtualProtect(&vt[slot], 8, old, &old);
 }

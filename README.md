@@ -4,7 +4,7 @@ A standalone Rockstar Editor for GTA VI: record what happens, then film it again
 a video. For the Xbox Series build 1.0.2.1 run by vodka. It changes no game files.
 
 ## Install
-Put `RockstarEditor.dll` in vodka's `mods` folder (here `C:\GTA 6\vodka\mods`) and start the game. Export needs FFmpeg:
+Put `RockstarEditor.dll` in vodka's `mods` folder and start the game. Export needs FFmpeg:
 it is found on the PATH, in `C:\Program Files\FFmpeg`, or as `ffmpeg.exe` next to the DLL. To remove the mod, delete the DLL.
 
 Clips, projects, videos, settings and the log are in `mods\RockstarEditor\`.
@@ -40,10 +40,20 @@ These three keys can be changed in the editor under Settings. vodka itself uses 
 The game is stepped frame by frame during an export, so the video is even however slowly the game runs. More motion blur
 samples take proportionally longer. Turn vodka's frame generation off for exports.
 
+## With Menyoo
+[Menyoo DX12](https://github.com/joeplenty/menyoo-dx12) can be loaded next to this mod, as `mods\MenyooDX12.dll` with its
+`menyooStuff` folder beside it (tested with 4.3.1). Its usual keys F6, F7 and F9 are vodka's too; choose others in
+`menyooStuff\menyooConfig.ini` (`open_key`, `waypoint_key`, `detached_cam_hotkey`), for example F4, F12 and Insert.
+Vehicles spawned with it and the time set with it before a recording are part of the clip. While the editor is open Menyoo
+gets no keys, and its menu, free camera and Object Spooner are turned off.
+
 ## Limits
 - The world is recorded, not the game's state: people, their body movement, vehicles, time of day and weather. Not recorded:
   things in hands, loose objects, explosions, particles, damage.
-- Body movement is kept for the 24 nearest people, and a clip ends after 3 minutes (both in Settings).
+- Body movement is kept for the 24 nearest people, the 100 nearest vehicles are recorded (Vehicles Recorded), and a clip
+  ends after 3 minutes (all in Settings).
+- A vehicle that was parked when first or last recorded stands there for the rest of the clip too; a moving one goes on
+  straight ahead for up to 2.5 seconds, which is a guess. Older clips get this, and even timing, when they are loaded.
 - A clip opened after a restart gets newly made people and vehicles: right model, place and movement, but clothes can
   differ. Vehicles keep their paint, parts, number plate and lights. Clips from before that was recorded have none of
   these: get in your car, open the editor and choose Use My Car's Look in the clip's menu.

@@ -16,7 +16,7 @@ struct Slot {
     SRWLOCK lock = SRWLOCK_INIT;
     Frame frame;  // captured, or to replay
 };
-constexpr int kSlots = 160;
+constexpr int kSlots = 240;
 static Slot g_slots[kSlots];
 static std::atomic<int> g_top{0};
 

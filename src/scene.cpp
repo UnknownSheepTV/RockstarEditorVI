@@ -45,9 +45,10 @@ static double g_clipAt;
 static float g_at;  // where in the clip we are
 // The game holds some 200 of a script's peds and vehicles, and a drive passes more: only those around this moment exist.
 constexpr float kAhead = 5, kBehind = 2;
-static float away(const Track& t) { return std::max({0.f, t.first() - g_at, g_at - t.last()}); }  // 0: it is there now
-static bool wanted(const Track& t) { return !t.x.empty() && g_at > t.first() - kAhead && g_at < t.last() + kBehind; }
-static bool faraway(const Track& t) { return t.x.empty() || g_at < t.first() - kAhead * 2 || g_at > t.last() + kBehind * 2; }
+constexpr int kMost = 170;
+static float away(const Track& t) { return std::max({0.f, t.begin() - g_at, g_at - t.end()}); }  // 0: it is there now
+static bool wanted(const Track& t) { return !t.x.empty() && g_at > t.begin() - kAhead && g_at < t.end() + kBehind; }
+static bool faraway(const Track& t) { return t.x.empty() || g_at < t.begin() - kAhead * 2 || g_at > t.end() + kBehind * 2; }
 // the world as it was
 static uintptr_t g_me;
 static V3 g_mePos;
@@ -68,13 +69,32 @@ void restage() { g_restage = true; }
 using DrawList = void (*)(void*);
 static DrawList g_drawList;
 static void hkDrawList(void* filter) { if (!hideHud.load(std::memory_order_relaxed)) g_drawList(filter); }
-void installHudHook() {
-    uint8_t b[16];
-    if (!safeRead(base + S_UI_EXEC_DRAW_LIST.rva, b, 16) || memcmp(b, S_UI_EXEC_DRAW_LIST.b, 16)) { logf("HUD hook: not the expected code, the HUD stays"); return; }
+// The hook is there only while the editor is open: other mods (Menyoo's Hide HUD) want the same function, and refuse it
+// when it is not as the game made it. One that came first is a jump through the 8 bytes behind it, which can be hooked too.
+static void hudHook() {
+    static bool on, bad;
+    static double last;
+    if (bad || !known) return;
     void* t = base + S_UI_EXEC_DRAW_LIST.rva;
-    MH_STATUS a = MH_CreateHook(t, (void*)&hkDrawList, (void**)&g_drawList);
-    if (a == MH_OK) a = MH_EnableHook(t);
-    logf("HUD hook: %s", MH_StatusToString(a));
+    if (hideHud) {
+        last = nowSec();
+        if (on) return;
+        static const uint8_t jump[6] = {0xFF, 0x25};
+        uint8_t b[16];
+        bool read = safeRead(t, b, 16), other = read && !memcmp(b, jump, 6);
+        if (!read || (!other && memcmp(b, S_UI_EXEC_DRAW_LIST.b, 16))) { bad = true; logf("HUD hook: not the expected code, the HUD stays"); return; }
+        MH_STATUS a = MH_CreateHook(t, (void*)&hkDrawList, (void**)&g_drawList);
+        if (a == MH_OK) a = MH_EnableHook(t);
+        on = a == MH_OK;
+        bad = !on;
+        logf("HUD hook: %s%s", MH_StatusToString(a), other ? ", over another mod's" : "");
+    } else if (on && nowSec() - last > 1) {
+        MH_STATUS a = MH_DisableHook(t);
+        if (a == MH_OK) a = MH_RemoveHook(t);
+        on = false;
+        bad = a != MH_OK;
+        logf("HUD hook taken out: %s", MH_StatusToString(a));
+    }
 }
 
 void readWeather(uint32_t& w1, uint32_t& w2, float& pct) {
@@ -240,6 +260,7 @@ void leave() {
 }
 
 void afterTick() {
+    hudHook();
     if (g_unfreezeAt == 0 || g_open || nowSec() < g_unfreezeAt) return;
     g_unfreezeAt = 0;
     if (!call<bool>(N::ENTITY_EXISTS, g_landing)) return;
@@ -291,6 +312,13 @@ static void still(float scale) {
     noPopulationNow();
 }
 bool testNoPose, testNoSettle;
+static double g_spent[4];  // tests: seconds in placing, posing, the rest of the actors, hiding
+std::string spent(int ticks) {
+    char b[96];
+    snprintf(b, sizeof b, "place %.1f pose %.1f actors %.1f hide %.1f ms", g_spent[0] * 1e3 / ticks, g_spent[1] * 1e3 / ticks, g_spent[2] * 1e3 / ticks, g_spent[3] * 1e3 / ticks);
+    for (double& s : g_spent) s = 0;
+    return b;
+}
 void idle() {
     if (!g_open) return;
     hideHud = true;
@@ -367,15 +395,35 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
     g_at = t;
     still(timeScale < 0.01f && fadingIn() ? 1.f : timeScale);  // while it plays the time they need passes anyway
     camera(cam);
-    Actor* next = nullptr;  // one new one a frame: the one needed first
-    int births = 0;
+    double began = nowSec(), placed = 0, posed = 0;
+    // one new one a frame: the one needed first, and of those the nearest
+    auto need = [&](const Track& tr) {
+        V3 p;
+        Quat q;
+        if (tr.player) return -1.f;
+        if (!tr.at(t, p, q)) p = t < tr.first() ? tr.x.front().p : tr.x.back().p;
+        return away(tr) * 40 + length(p - cam.pos);
+    };
+    Actor* next = nullptr;
+    float nextNeed = 0;
+    int births = 0, there = 0;
     for (auto& a : g_actors) {
         const Track& tr = c->tracks[a.track];
         births += a.birth != 0;
+        there += a.ptr || a.birth;
         if (a.ptr || a.birth || a.failed || !a.model.ok || !wanted(tr)) continue;
         if (!a.req) { a.req = requestModel(a.model.id); a.asked = nowSec(); }  // let go before
         if (!modelReady(a.model.id, a.req)) { if (nowSec() - std::max(a.asked, g_clipAt) > 60) { a.failed = true; logf("model 0x%016llX did not load", tr.model); } continue; }
-        if (!next || away(tr) < away(c->tracks[next->track])) next = &a;
+        float n = need(tr);
+        if (!next || n < nextNeed) { next = &a; nextNeed = n; }
+    }
+    if (next && there >= kMost) {  // the game has no room for more: in place of the one needed least
+        Actor* least = nullptr;
+        float most = nextNeed + 20;
+        for (auto& a : g_actors)
+            if (a.spawned && a.ptr && !a.inView) { float n = need(c->tracks[a.track]); if (n > most) { most = n; least = &a; } }
+        if (least) { let(*least); least->spawned = false; least->visible = true; least->here = false; }
+        next = nullptr;
     }
     if (next && births < 12) {
         const Track& tr = c->tracks[next->track];
@@ -420,16 +468,25 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             if (settle) { const XKey& k = t < tr.first() ? tr.x.front() : tr.x.back(); setTransform(a.ptr, k.p, k.q, true); a.last = k.p; }
             continue;
         }
+        double t0 = nowSec();
         setTransform(a.ptr, p, q, settle || length(p - a.last) > 5.f);
+        double t1 = nowSec();
+        placed += t1 - t0;
         a.last = p;
         if (testNoPose && tr.type) { pose::clearReplay(a.pose); continue; }
         if (tr.pose.sample(t, g_bones)) {
             pose::setSkeleton(a.pose, skeletonOf(a.ptr));
             pose::setReplay(a.pose, tr.pose.layout, g_bones);
         }
+        posed += nowSec() - t1;
     }
     g_tick++;
+    double done = nowSec();
+    g_spent[0] += placed;
+    g_spent[1] += posed;
+    g_spent[2] += done - began - placed - posed;
     hideOthers();
+    g_spent[3] += nowSec() - done;
 }
 
 // The game fades new entities in over game time: it runs normally until they are there (everything recorded is held anyway).
@@ -502,8 +559,10 @@ void logStrays() {
 // The game draws a car at level 0 up to some 12 m, 1 to 60 m, then 2 and 3: one far coarser than that is not loaded yet.
 // (Those out of view are left coarse.)
 static bool coarse(const Actor& a) { if (!a.inView) return false; int d = car::detail(a.ptr); return (a.far_ < 20 && d >= 2) || (a.far_ < 35 && d >= 3); }
+static bool full() { int n = 0; for (auto& a : g_actors) n += a.ptr || a.birth; return n >= kMost - 1; }
 bool complete() {
     if (!g_clip) return false;
+    const bool noRoom = full();
     bool all = true;
     for (auto& a : g_actors) {
         const Track& tr = g_clip->tracks[a.track];
@@ -514,7 +573,7 @@ bool complete() {
         if (why && !a.missing) logf("waiting for %s %d, %s, %.0f m away, at %.2f s", tr.type ? "vehicle" : "person", a.track, why, a.far_, g_at);
         if (!why) { a.missing = 0; continue; }
         if (!a.missing) a.missing = nowSec();
-        if (nowSec() - a.missing > (a.ptr ? 5 : 15)) { a.given = true; logf("%s %d stays %s at %.2f s: not waited for any longer", tr.type ? "vehicle" : "person", a.track, why, g_at); continue; }
+        if (nowSec() - a.missing > (a.ptr ? 5 : noRoom ? 1 : 15)) { a.given = true; logf("%s %d stays %s at %.2f s: not waited for any longer", tr.type ? "vehicle" : "person", a.track, why, g_at); continue; }
         all = false;
     }
     return all;
@@ -522,6 +581,7 @@ bool complete() {
 bool settled() {
     if (fadingIn()) return false;
     if (nowSec() - g_clipAt < 1.0) return false;
+    if (full()) return true;
     for (auto& a : g_actors) if (!a.ptr && !a.failed && a.model.ok && wanted(g_clip->tracks[a.track])) return false;
     return true;
 }

@@ -6,7 +6,7 @@
 
 namespace rec {
 using namespace game;
-struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; bool asked; };
+struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; float moved, posed, away; };  // when it last moved, its body was asked for; from the camera
 static std::shared_ptr<Clip> g_clip;
 static std::vector<Live> g_live;
 static std::vector<audio::Cut> g_cuts;
@@ -68,6 +68,8 @@ static void finish(bool save) {
     std::thread([c, sound, cuts = g_cuts] {
         audio::removeCuts(*sound, cuts);
         if (!sound->samples.empty()) c->audio = audio::saveWav(clipsDir() / (wide(c->id) + L".wav"), *sound);
+        steadyTimes(*c);
+        extendTracks(*c);
         bool ok = saveClip(*c);
         Lock l(g_lock);
         g_saving--;
@@ -94,14 +96,22 @@ static void scan(V3 around) {
     auto nearest = [](const Cand& a, const Cand& b) { return a.d < b.d; };
     std::sort(peds.begin(), peds.end(), nearest);
     std::sort(vehs.begin(), vehs.end(), nearest);
-    int room = g_cfg.maxPeds, vroom = 40;
+    int room = g_cfg.maxPeds, vroom = g_cfg.maxVehicles;
     for (auto& l : g_live) (l.pool == Pool::Ped ? room : vroom)--;
     for (auto* list : {&peds, &vehs})
         for (auto& c : *list) {
             bool have = false;
             for (auto& l : g_live) have |= l.ptr == c.p && l.slot == c.slot;
             int& r = c.pool == Pool::Ped ? room : vroom;
-            if (have || (r <= 0 && c.p != me)) continue;
+            if (have) continue;
+            if (r <= 0) {  // full: in place of the one farthest away
+                int f = -1;
+                for (int i = 0; i < (int)g_live.size(); i++)
+                    if (g_live[i].pool == c.pool && g_live[i].ptr != me && (f < 0 || g_live[i].away > g_live[f].away)) f = i;
+                if (f < 0 || g_live[f].away < c.d * 1.15f + 5) continue;
+                drop(f);
+                r++;
+            }
             r--;
             int ti = -1;  // one that left and came back goes on in its own track
             for (int i = 0; i < (int)g_clip->tracks.size(); i++)
@@ -116,7 +126,7 @@ static void scan(V3 around) {
                 t.slot = c.slot;
                 g_clip->tracks.push_back(std::move(t));
             }
-            g_live.push_back({ti, c.p, c.slot, c.pool, pose::acquire(), false});
+            g_live.push_back({ti, c.p, c.slot, c.pool, pose::acquire(), g_t, -1, c.d});
         }
 }
 
@@ -145,7 +155,9 @@ void tick() {
         Track& t = g_clip->tracks[l.track];
         XKey k{g_t};
         transformOf(l.ptr, k.p, k.q);
-        if (length(k.p - cp) > g_cfg.radius * 1.4f && l.ptr != localPed()) { drop(i); continue; }
+        l.away = length(k.p - cp);
+        if (l.away > g_cfg.radius * 1.4f && l.ptr != localPed()) { drop(i); continue; }
+        if (t.x.empty() || length(t.x.back().p - k.p) > 0.002f) l.moved = g_t;
         t.x.push_back(k);
         if (t.type && t.look.parts.empty() && g_t - t.x.front().t < 3) car::read(l.ptr, t.look);  // a new one gets its parts late
         if (t.type && lightTime) { uint32_t on = car::lights(l.ptr); if (t.lights.empty() || t.lights.back().on != on) t.lights.push_back({g_t, on}); }
@@ -155,7 +167,10 @@ void tick() {
     if (g_t - g_lastScan > 0.5 || g_lastScan == 0) { g_lastScan = g_t + 1e-6; scan(cp); }
     if (g_t - g_lastPose >= 1.0 / g_cfg.poseRate - 0.004 || g_lastPose == 0) {
         g_lastPose = g_t + 1e-6;
-        for (auto& l : g_live) { pose::setSkeleton(l.pose, skeletonOf(l.ptr)); pose::requestCapture(l.pose); }
+        for (auto& l : g_live) {
+            if (l.pool == Pool::Vehicle && g_t - l.moved > 1 && l.posed >= 0 && g_t - l.posed < 0.5f) continue;  // parked
+            l.posed = g_t;
+            pose::setSkeleton(l.pose, skeletonOf(l.ptr)); pose::requestCapture(l.pose); }
     }
 
     if (g_t >= g_cfg.maxSeconds) { notify("Recording limit reached"); g_wantStop = 1; }

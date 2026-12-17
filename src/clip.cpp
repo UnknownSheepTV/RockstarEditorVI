@@ -19,20 +19,50 @@ std::string safeName(std::string s) {
 }
 
 // ---- tracks -----------------------------------------------------------------------------------------------
+static Quat near4(Quat a, Quat ref) { return a.x * ref.x + a.y * ref.y + a.z * ref.z + a.w * ref.w < 0 ? Quat{-a.x, -a.y, -a.z, -a.w} : a; }
 template <class K> static size_t upper(const std::vector<K>& v, float t) {
     return std::upper_bound(v.begin(), v.end(), t, [](float a, const K& b) { return a < b.t; }) - v.begin();
 }
+// Through the places, not in straight lines from one to the next: those are some 30 ms apart, and a kink at each shows.
+static bool warp(V3 a, V3 b, float dt) { return length(b - a) > 8.f + 120.f * dt; }
+template <class K> static void between(const std::vector<K>& v, size_t b, float t, V3& p, Quat& q) {
+    const K &k0 = v[b - 1], &k1 = v[b];
+    float h = std::max(1e-5f, k1.t - k0.t), f = (t - k0.t) / h, f2 = f * f, f3 = f2 * f;
+    Quat q1 = near4(k1.q, k0.q);
+    auto sub = [](Quat a, Quat c, float s) { return Quat{(a.x - c.x) * s, (a.y - c.y) * s, (a.z - c.z) * s, (a.w - c.w) * s}; };
+    auto mix = [](Quat a, float x, Quat c, float y) { return Quat{a.x * x + c.x * y, a.y * x + c.y * y, a.z * x + c.z * y, a.w * x + c.w * y}; };
+    V3 s = (k1.p - k0.p) * (1 / h), m0 = s, m1 = s;
+    Quat r = sub(q1, k0.q, 1 / h), n0 = r, n1 = r;
+    auto close = [](const K& a, const K& c) { float d = c.t - a.t; return d > 1e-5f && d < 0.25f && !warp(a.p, c.p, d); };
+    if (b >= 2 && close(v[b - 2], k0)) {
+        float g = k0.t - v[b - 2].t, w = h / (g + h);
+        m0 = lerp(s, (k0.p - v[b - 2].p) * (1 / g), w);
+        n0 = mix(r, 1 - w, sub(k0.q, near4(v[b - 2].q, k0.q), 1 / g), w);
+    }
+    if (b + 1 < v.size() && close(k1, v[b + 1])) {
+        float g = v[b + 1].t - k1.t, w = h / (g + h);
+        m1 = lerp(s, (v[b + 1].p - k1.p) * (1 / g), w);
+        n1 = mix(r, 1 - w, sub(near4(v[b + 1].q, q1), q1, 1 / g), w);
+    }
+    float a0 = 2 * f3 - 3 * f2 + 1, a1 = (f3 - 2 * f2 + f) * h, a2 = -2 * f3 + 3 * f2, a3 = (f3 - f2) * h;
+    p = k0.p * a0 + m0 * a1 + k1.p * a2 + m1 * a3;
+    q = normalize(mix(mix(k0.q, a0, n0, a1), 1, mix(q1, a2, n1, a3), 1));
+}
 bool Track::at(float t, V3& p, Quat& q) const {
-    float from = x.empty() || x.front().t < 0.3f ? 0 : x.front().t - 0.05f;  // the first places are known a few frames into a recording
-    if (x.empty() || t < from || t > x.back().t + 0.1f) return false;
+    if (x.empty()) return false;
+    float a = std::min(from, x.front().t < 0.3f ? 0 : x.front().t - 0.05f);  // the first places are known a few frames into a recording
+    if (t < a || t > std::max(to, x.back().t + 0.1f)) return false;
     size_t b = upper(x, t);
-    if (b == 0 || b == x.size()) { const XKey& k = b ? x.back() : x.front(); p = k.p; q = k.q; return true; }
+    if (b == 0) { p = x.front().p + vIn * (t - x.front().t); q = x.front().q; return true; }
+    if (b == x.size()) { p = x.back().p + vOut * (t - x.back().t); q = x.back().q; return true; }
     const XKey &k0 = x[b - 1], &k1 = x[b];
-    float f = (t - k0.t) / std::max(1e-5f, k1.t - k0.t);
-    if (k1.t - k0.t > 1.f) return false;             // it was gone in between
-    if (length(k1.p - k0.p) > 8.f + 120.f * (k1.t - k0.t)) f = f < 0.5f ? 0.f : 1.f;  // a warp, not a move
-    p = lerp(k0.p, k1.p, f);
-    q = slerp(k0.q, k1.q, f);
+    if (k1.t - k0.t > 1.f) {  // it was gone in between, or just not looked at
+        if (type != 1 || length(k1.p - k0.p) > 0.3f) return false;
+        p = k0.p; q = k0.q;
+        return true;
+    }
+    if (warp(k0.p, k1.p, k1.t - k0.t)) { const XKey& k = t - k0.t < k1.t - t ? k0 : k1; p = k.p; q = k.q; return true; }
+    between(x, b, t, p, q);
     return true;
 }
 CamPose Clip::gameCam(float t) const {
@@ -42,8 +72,10 @@ CamPose Clip::gameCam(float t) const {
     if (b == 0 || b == cam.size()) { const CamKey& k = b ? cam.back() : cam.front(); return {k.p, k.q, k.fov, 0}; }
     const CamKey &k0 = cam[b - 1], &k1 = cam[b];
     float f = (t - k0.t) / std::max(1e-5f, k1.t - k0.t);
-    if (length(k1.p - k0.p) > 3.f + 120.f * (k1.t - k0.t)) f = f < 0.5f ? 0.f : 1.f;  // a cut
-    return {lerp(k0.p, k1.p, f), slerp(k0.q, k1.q, f), lerp(k0.fov, k1.fov, f), 0};
+    if (length(k1.p - k0.p) > 3.f + 120.f * (k1.t - k0.t)) { const CamKey& k = f < 0.5f ? k0 : k1; return {k.p, k.q, k.fov, 0}; }  // a cut
+    between(cam, b, t, c.pos, c.rot);
+    c.fov = lerp(k0.fov, k1.fov, f);
+    return c;
 }
 size_t Clip::bytes() const {
     size_t n = cam.size() * sizeof(CamKey);
@@ -51,12 +83,115 @@ size_t Clip::bytes() const {
     return n;
 }
 
+// The clock is read when the recorder gets its turn, which is now earlier, now later in a frame: at 100 km/h 5 ms are 14 cm,
+// and a car recorded that way twitches. All that moves at a tick is off by the same time though, so the time that really
+// passed is the one all of it moved evenly for.
+void steadyTimes(Clip& c) {
+    const size_t n = c.cam.size();
+    if (n < 20) return;
+    std::vector<double> w(n, 0), g;
+    for (size_t i = 1; i < n; i++) w[i] = std::max(1e-4, double(c.cam[i].t) - c.cam[i - 1].t);
+    struct Run { size_t tick; std::vector<double> step; };  // step[k]: metres moved until that tick
+    std::vector<Run> runs;
+    for (auto& t : c.tracks) {
+        Run r{};
+        size_t was = 0;
+        double moved = 0;
+        auto done = [&] { if (r.step.size() > 8 && moved > 5) runs.push_back(r); r.step.clear(); moved = 0; };
+        for (size_t k = 0; t.type == 1 && k < t.x.size(); k++) {
+            size_t i = upper(c.cam, t.x[k].t);
+            if (!i || std::abs(c.cam[i - 1].t - t.x[k].t) > 1e-4f) { done(); continue; }
+            i--;
+            if (!r.step.empty() && i != was + 1) done();
+            if (r.step.empty()) { r.tick = i; r.step.push_back(0); }
+            else { r.step.push_back(length(t.x[k].p - t.x[k - 1].p)); moved += r.step.back(); }
+            was = i;
+        }
+        done();
+    }
+    if (runs.empty()) return;
+    g = w;
+    for (int pass = 0; pass < 10; pass++) {
+        std::vector<double> a(n, 0), b(n, 0), drift(n, 0), sum(n + 1, 0);
+        for (auto& r : runs)
+            for (size_t k = 4; k + 3 < r.step.size(); k++) {
+                double s = 0, d = 0;
+                for (int j = -3; j <= 3; j++) if (j) { s += r.step[k + j]; d += g[r.tick + k + j]; }
+                double v = s / d, f = v > 0 ? r.step[k] / v / w[r.tick + k] : 0;
+                if (v < 2 || f < 0.4 || f > 2.5) continue;  // slow, or not a move
+                a[r.tick + k] += v * v;
+                b[r.tick + k] += v * r.step[k];
+            }
+        for (size_t i = 1; i < n; i++) { a[i] = (b[i] + 9 * w[i]) / (a[i] + 9); drift[i] = drift[i - 1] + a[i] - w[i]; }
+        // in the long run the clock is right
+        for (size_t i = 0; i < n; i++) sum[i + 1] = sum[i] + drift[i];
+        auto mean = [&](size_t i) { size_t l = i > 12 ? i - 12 : 0, h = std::min(n, i + 13); return (sum[h] - sum[l]) / double(h - l); };
+        for (size_t i = 1; i < n; i++) g[i] = std::max(0.5 * (g[i] + a[i] - (mean(i) - mean(i - 1))), w[i] * 0.3);
+    }
+    std::vector<CamKey> old = c.cam;
+    double at = old[0].t, most = 0;
+    for (size_t i = 1; i < n; i++) { at += g[i]; c.cam[i].t = float(at); most = std::max(most, std::abs(at - old[i].t)); }
+    auto fix = [&](float& t) {
+        size_t i = upper(old, t);
+        if (i == 0) return;
+        if (i == n) { t += c.cam[n - 1].t - old[n - 1].t; return; }
+        float f = (t - old[i - 1].t) / std::max(1e-5f, old[i].t - old[i - 1].t);
+        t = lerp(c.cam[i - 1].t, c.cam[i].t, f);
+    };
+    for (auto& t : c.tracks) {
+        for (auto& k : t.x) fix(k.t);
+        for (auto& k : t.lights) fix(k.t);
+        for (auto& k : t.pose.times) fix(k);
+    }
+    fix(c.duration);
+    logf("clip \"%s\": times made even from %zu moving vehicles, by up to %.0f ms", c.name.c_str(), runs.size(), most * 1000);
+}
+
+void extendTracks(Clip& c) {
+    constexpr float kFar = 150, kStep = 0.2f, kGoing = 2.5f;  // metres from the camera; seconds; as long as a moving one is guessed
+    int n = 0;
+    for (int way = 0; way < 2; way++)
+        for (auto& t : c.tracks) {
+            if (t.type != 1 || t.x.size() < 4) continue;
+            const XKey& k = way ? t.x.back() : t.x.front();
+            V3 v;
+            float span = 0;
+            for (size_t i = 1; i < t.x.size() && span < 0.5f; i++) {
+                const XKey& o = way ? t.x[t.x.size() - 1 - i] : t.x[i];
+                span = std::abs(o.t - k.t);
+                v = (o.p - k.p) * (1 / std::max(1e-4f, o.t - k.t));
+            }
+            bool parked = length(v) < 0.1f;
+            if (parked) v = {};
+            // those next to it all along (bikes in a row) are not in its way
+            auto near_ = [](const Track& u, float at, V3 p) { V3 o; Quat q; return u.at(at, o, q) && length(o - p) < 2.5f; };
+            std::vector<const Track*> others;
+            for (auto& u : c.tracks) if (&u != &t && u.type == 1 && !near_(u, k.t, k.p)) others.push_back(&u);
+            float at = k.t;
+            for (;;) {
+                float next = way ? std::min(at + kStep, c.duration) : std::max(at - kStep, 0.f);
+                if (next == at || (!parked && std::abs(next - k.t) > kGoing)) break;
+                V3 p = k.p + v * (next - k.t);
+                if (length(p - c.gameCam(next).pos) > kFar) break;
+                bool taken = false;  // another is there then
+                for (auto* u : others) if (near_(*u, next, p)) { taken = true; break; }
+                if (taken) break;
+                at = next;
+            }
+            if (at == k.t) continue;
+            n++;
+            if (way) { t.to = at; t.vOut = v; }
+            else { t.from = at; t.vIn = v; }
+        }
+    logf("clip \"%s\": %d vehicles are there for longer than they were recorded", c.name.c_str(), n);
+}
+
 // ---- clip files -------------------------------------------------------------------------------------------
 uint64_t sessionId() {
     static uint64_t id = [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) ^ GetCurrentProcessId(); }();
     return id;
 }
-constexpr uint32_t kMagic = 0x43365652, kVersion = 2;  // "RV6C"; 2: looks and lights of vehicles
+constexpr uint32_t kMagic = 0x43365652, kVersion = 3;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times
 struct Out {
     std::ofstream f;
     template <class T> void v(const T& x) { f.write((const char*)&x, sizeof x); }
@@ -153,6 +288,8 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
         for (auto o : p.offsets) ok &= o + 2 * ((p.layout.bones + 7) / 8) <= p.data.size();
         if (!ok) p = {};
     }
+    if (c->version < 3) steadyTimes(*c);
+    extendTracks(*c);
     return c;
 }
 std::vector<ClipInfo> listClips() {
@@ -262,7 +399,6 @@ static Quat aim(const Marker& m, const Clip& c, float t, V3 from, Quat own) {
     if (c.tracks[m.lookAt].type == 0) p.z += 0.45f;  // a ped's chest rather than its hips
     return lookRotation(p - from);
 }
-static Quat near4(Quat a, Quat ref) { return a.x * ref.x + a.y * ref.y + a.z * ref.z + a.w * ref.w < 0 ? Quat{-a.x, -a.y, -a.z, -a.w} : a; }
 
 CamPose evalCamera(const Entry& e, const Clip& c, float t, float shakeTime) {
     const auto& ms = e.marks;

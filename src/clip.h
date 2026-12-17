@@ -20,6 +20,12 @@ struct Track {
     bool at(float t, V3& p, Quat& q) const;  // false outside the time it was there
     float first() const { return x.empty() ? 0 : x.front().t; }
     float last() const { return x.empty() ? 0 : x.back().t; }
+    // Vehicles come into a recording late and leave it early. Where that can be told they are there before and after it:
+    // parked ones where they stand, others going on as they went (extendTracks).
+    float from = 1e9f, to = -1e9f;
+    V3 vIn, vOut;
+    float begin() const { return std::min(from, first()); }
+    float end() const { return std::max(to, last()); }
 };
 struct CamPose { V3 pos; Quat rot; float fov = 50, focus = 0; };
 struct CamKey { float t; V3 p; Quat q; float fov; };
@@ -46,6 +52,8 @@ struct Clip : ClipInfo {
     size_t bytes() const;
 };
 uint64_t sessionId();
+void steadyTimes(Clip& c);   // the game's own frame times, from how everything in the clip moved
+void extendTracks(Clip& c);
 bool saveClip(Clip& c);
 std::shared_ptr<Clip> loadClip(const std::string& id);
 std::vector<ClipInfo> listClips();

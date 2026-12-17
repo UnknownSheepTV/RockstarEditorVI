@@ -79,6 +79,7 @@ template <class F> static void fields(F f) {
     f("keys", "editor", g_cfg.keyEditor);
     f("recording", "pose_rate", g_cfg.poseRate);
     f("recording", "max_peds", g_cfg.maxPeds);
+    f("recording", "max_vehicles", g_cfg.maxVehicles);
     f("recording", "radius", g_cfg.radius);
     f("recording", "max_seconds", g_cfg.maxSeconds);
     f("recording", "max_memory_mb", g_cfg.maxMemoryMB);
@@ -116,6 +117,7 @@ void loadConfig() {
     fields(Rd{});
     g_cfg.poseRate = std::clamp(g_cfg.poseRate, 5.f, 120.f);
     g_cfg.maxPeds = std::clamp(g_cfg.maxPeds, 1, 60);
+    g_cfg.maxVehicles = std::clamp(g_cfg.maxVehicles, 1, 150);
     g_cfg.maxSeconds = std::clamp(g_cfg.maxSeconds, 5, 1800);
     g_cfg.radius = std::clamp(g_cfg.radius, 10.f, 1000.f);
     saveConfig();

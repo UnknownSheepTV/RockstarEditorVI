@@ -3,6 +3,7 @@
 #include <xinput.h>
 #include "MinHook.h"
 #include "imgui.h"
+#include <intrin.h>
 
 namespace input {
 std::atomic<bool> block{false};
@@ -20,7 +21,82 @@ static DWORD(WINAPI* o_pad)(DWORD, XINPUT_STATE*);
 static bool (*o_sdlButton)(void*, int);
 static int16_t (*o_sdlAxis)(void*, int);
 
-static SHORT WINAPI hkKey(int vk) { return block ? (vk == VK_F11 && exporter::alertKey ? SHORT(0x8000) : 0) : o_key(vk); }
+// Menyoo, the mod menu, may be loaded too. It looks at the keys itself and draws over everything: while the editor is open
+// it gets none, but for a few times Backspace at first, which closes its menu and does nothing when that is closed. Its
+// free camera and Object Spooner would keep the camera: with one on it passes no mouse wheel on to the next window
+// procedure. A wheel message of our own tells, and then it gets the key that turns it off.
+constexpr WPARAM kProbe = 0x5645444954ull;
+static std::atomic<double> g_backOut{-100}, g_camOff{-100};
+static std::atomic<int> g_camKey{0};
+static std::atomic<bool> g_probe{false};
+static LRESULT(WINAPI* o_callProc)(WNDPROC, HWND, UINT, WPARAM, LPARAM) = CallWindowProcW;
+static bool fromOther(void* ret);
+static LRESULT WINAPI hkCallProc(WNDPROC f, HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_MOUSEHWHEEL && w == kProbe && fromOther(_ReturnAddress())) { g_probe = true; return 0; }
+    return o_callProc(f, h, m, w, l);
+}
+static HMODULE menyoo() { static HMODULE m = GetModuleHandleW(L"MenyooDX12.dll"); return m; }
+void opened() { g_backOut = nowSec(); }
+static int menyooCamKey() {
+    wchar_t dir[MAX_PATH], v[32];
+    GetModuleFileNameW(menyoo(), dir, MAX_PATH);
+    for (int i = 0; i < 2; i++) {  // beside it, or in the folder above
+        if (wchar_t* e = wcsrchr(dir, L'\\')) *e = 0;
+        if (!GetPrivateProfileStringW(L"freecam", L"detached_cam_hotkey", L"", v, 32, (std::wstring(dir) + L"\\menyooStuff\\menyooConfig.ini").c_str())) continue;
+        if (int n = _wtoi(v)) return n;
+        if (towupper(v[0]) == 'F' && _wtoi(v + 1)) return VK_F1 + _wtoi(v + 1) - 1;
+        if (v[0] && !v[1]) return towupper(v[0]);
+        static const struct { const wchar_t* n; int vk; } names[] = {{L"Insert", VK_INSERT}, {L"Delete", VK_DELETE}, {L"Home", VK_HOME},
+            {L"End", VK_END}, {L"PgUp", VK_PRIOR}, {L"PageUp", VK_PRIOR}, {L"PgDn", VK_NEXT}, {L"PageDown", VK_NEXT}};
+        for (auto& k : names) if (!_wcsicmp(v, k.n)) return k.vk;
+        return 0;
+    }
+    return VK_F9;
+}
+static void otherCamera() {  // each feed
+    static double done;
+    static bool sent;
+    double at = g_backOut, d = nowSec() - at;
+    if (!block || o_callProc == CallWindowProcW || done == at || d < 1.6) return;
+    if (!sent) { sent = true; g_probe = false; SendNotifyMessageW(g_wnd, WM_MOUSEHWHEEL, kProbe, 0); return; }
+    if (!g_probe && d < 2.1) return;
+    sent = false;
+    done = at;
+    if (g_probe) return;
+    g_camKey = menyooCamKey();
+    g_camOff = nowSec();
+    logf("Menyoo has the camera: turned off with its key 0x%02X", g_camKey.load());
+}
+// It also reads the messages as the game fetches them, before any window procedure does.
+static BOOL(WINAPI* o_peek)(LPMSG, HWND, UINT, UINT, UINT) = PeekMessageW;
+static BOOL(WINAPI* o_peekA)(LPMSG, HWND, UINT, UINT, UINT) = PeekMessageA;
+static BOOL(WINAPI* o_get)(LPMSG, HWND, UINT, UINT) = GetMessageW;
+static BOOL(WINAPI* o_getA)(LPMSG, HWND, UINT, UINT) = GetMessageA;
+static void quiet(MSG* m) {
+    if (!block || !m || (m->message != WM_KEYDOWN && m->message != WM_KEYUP && m->message != WM_SYSKEYDOWN && m->message != WM_SYSKEYUP)) return;
+    if (m->message == WM_SYSKEYDOWN && m->wParam == VK_F4) return;  // Alt+F4
+    m->message = WM_NULL;
+    m->wParam = m->lParam = 0;
+}
+static BOOL WINAPI hkPeek(LPMSG m, HWND h, UINT a, UINT b, UINT f) { BOOL r = o_peek(m, h, a, b, f); if (r) quiet(m); return r; }
+static BOOL WINAPI hkPeekA(LPMSG m, HWND h, UINT a, UINT b, UINT f) { BOOL r = o_peekA(m, h, a, b, f); if (r) quiet(m); return r; }
+static BOOL WINAPI hkGet(LPMSG m, HWND h, UINT a, UINT b) { BOOL r = o_get(m, h, a, b); if (r > 0) quiet(m); return r; }
+static BOOL WINAPI hkGetA(LPMSG m, HWND h, UINT a, UINT b) { BOOL r = o_getA(m, h, a, b); if (r > 0) quiet(m); return r; }
+// Tests: keys that only Menyoo sees, so that no test needs the real keyboard or the game in front.
+static std::atomic<double> g_oUntil[256];
+static std::atomic<bool> g_other{false};
+static HWND(WINAPI* o_front)() = GetForegroundWindow;
+static bool fromOther(void* ret) {
+    HMODULE c = nullptr;
+    return menyoo() && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)ret, &c) && c == menyoo();
+}
+static HWND WINAPI hkFront() { return g_other && fromOther(_ReturnAddress()) ? g_wnd : o_front(); }
+static SHORT WINAPI hkKey(int vk) {
+    if (double d = nowSec() - g_backOut; block && vk == VK_BACK && d < 1.4 && fromOther(_ReturnAddress())) return fmod(d, 0.16) < 0.08 ? SHORT(0x8000) : 0;
+    if (block && vk && vk == g_camKey && nowSec() - g_camOff < 0.15 && fromOther(_ReturnAddress())) return SHORT(0x8000);
+    if (g_other && !block && fromOther(_ReturnAddress())) return vk > 0 && vk < 256 && nowSec() < g_oUntil[vk] ? SHORT(0x8000) : 0;
+    return block ? (vk == VK_F11 && exporter::alertKey ? SHORT(0x8000) : 0) : o_key(vk);
+}
 static BOOL WINAPI hkGetPos(LPPOINT p) {
     if (!block) return o_getPos(p);
     RECT r{};  // resting in the middle: no movement to look around with
@@ -101,6 +177,11 @@ void install() {
     HMODULE u = GetModuleHandleW(L"user32.dll");
     auto p = [](HMODULE m, const char* n) { return m ? (void*)GetProcAddress(m, n) : nullptr; };
     hook(p(u, "GetAsyncKeyState"), hkKey, &o_key, "GetAsyncKeyState");
+    hook(p(u, "PeekMessageW"), hkPeek, &o_peek, "PeekMessageW");
+    hook(p(u, "PeekMessageA"), hkPeekA, &o_peekA, "PeekMessageA");
+    hook(p(u, "GetMessageW"), hkGet, &o_get, "GetMessageW");
+    hook(p(u, "GetMessageA"), hkGetA, &o_getA, "GetMessageA");
+    if (menyoo()) hook(p(u, "CallWindowProcW"), hkCallProc, &o_callProc, "CallWindowProcW");
     hook(p(u, "GetCursorPos"), hkGetPos, &o_getPos, "GetCursorPos");
     hook(p(u, "SetCursorPos"), hkSetPos, &o_setPos, "SetCursorPos");
     hook(p(u, "ClipCursor"), hkClip, &o_clip, "ClipCursor");
@@ -113,7 +194,8 @@ void install() {
 }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (block) {
+    if (w == kProbe && m == WM_MOUSEHWHEEL && !menyoo()) return 0;
+    if (block && !(m == WM_MOUSEHWHEEL && w == kProbe)) {
         switch (m) {
         case WM_MOUSEWHEEL: g_wheel += GET_WHEEL_DELTA_WPARAM(w); return 0;
         case WM_SETCURSOR: SetCursor(nullptr); return TRUE;
@@ -128,6 +210,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
     }
     return CallWindowProcW(g_proc, h, m, w, l);
+}
+void otherKey(int vk, double seconds) {
+    static bool hooked;
+    if (!hooked) { hooked = true; hook((void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetForegroundWindow"), hkFront, &o_front, "GetForegroundWindow"); }
+    g_other = true;
+    if (vk > 0 && vk < 256) g_oUntil[vk] = nowSec() + seconds;
+}
+void postKey(int vk) {
+    LPARAM sc = LPARAM(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)) << 16 | 1;
+    PostMessageW(g_wnd, WM_KEYDOWN, vk, sc);
+    PostMessageW(g_wnd, WM_KEYUP, vk, sc | 0xC0000000);
 }
 void attach(HWND w) {
     if (!w || g_wnd == w) return;
@@ -157,6 +250,7 @@ static ImGuiKey toImgui(int vk) {
 
 void feed(float sx, float sy, float dt) {
     ImGuiIO& io = ImGui::GetIO();
+    otherCamera();
     bool front = g_virtual || GetForegroundWindow() == g_wnd;
     if (!g_virtual) freeCursor(front);
     static int repeatKey;
