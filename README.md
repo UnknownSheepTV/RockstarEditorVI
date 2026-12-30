@@ -47,6 +47,11 @@ samples take proportionally longer. Turn vodka's frame generation off for export
 Vehicles spawned with it and the time set with it before a recording are part of the clip. While the editor is open Menyoo
 gets no keys, and its menu, free camera and Object Spooner are turned off.
 
+## Studio and Objects tabs
+`RockstarEditorStudio.dll` is an add-on with the game's own Photo Studio (lights, filters, lens) and a tab for placing the
+game's objects in a clip. It only works with one exact build of an extended version of this editor, not with the
+`RockstarEditor.dll` built from this repository. Source and instructions: [studio](studio/README.md).
+
 ## Limits
 - The world is recorded, not the game's state: people, their body movement, vehicles, time of day and weather. Not recorded:
   things in hands, loose objects, explosions, particles, damage.
@@ -71,5 +76,7 @@ GPL-3.0, see LICENSE. Built on what these projects worked out: [REPlus](https://
 [menyoo-dx12](https://github.com/joeplenty/menyoo-dx12) (loading under vodka), Z-ROX in GTA6Lens (engine functions),
 [ViceHook](third_party/vicehook) (MIT, (c) 2026 Ethan Aldrich; vehicle parts, natives), ScriptHook VI and Kerosene (creating entities through the scripts' natives), VISE (native names), vodka.
 Uses [Dear ImGui](https://github.com/ocornut/imgui) and [MinHook](https://github.com/TsudaKageyu/minhook), and [FFmpeg](https://ffmpeg.org) (installed separately) to write the videos.
+
+Contributors: [darkhanz](https://github.com/darkhanz).
 
 Not affiliated with Rockstar Games or Take-Two. No game files are included.
