@@ -3,7 +3,24 @@
 A standalone Rockstar Editor for GTA VI: record what happens, then film it again with your own cameras and render it to
 a video. For the Xbox Series build 1.0.2.1 run by vodka. It changes no game files.
 
+## New in 1.1.0
+An add-on with two new tabs for the clip editor. **It needs the extended editor by DominoGTA** ("Remastered by" at the bottom
+of its menu), which is not included, and does not work with the `RockstarEditor.dll` from 1.0.0.
+
+- **Studio:** up to five lights from the game's own Photo Studio, filters, exposure and lens. The world, street lights and
+  vehicle lights can be dimmed separately, down to pitch black.
+- **Objects:** place up to 100 of the game's objects in a clip, from a searchable list of 4,773. Move, turn, resize and fade
+  them, attach them to people, vehicles or the camera, and save them as sets.
+- **Weapons:** shown as the real weapon with its attachments, and held in the hand instead of floating beside it.
+
+[Download 1.1.0](https://github.com/UnknownSheepTV/RockstarEditorVI/releases/tag/v1.1.0) · [How it works](studio/README.md)
+
 ## Install
+| Download | What it is | Works with |
+|---|---|---|
+| [1.0.0](https://github.com/UnknownSheepTV/RockstarEditorVI/releases/tag/v1.0.0): `RockstarEditor.dll` | the editor itself, **start here** | the game run by vodka |
+| [1.1.0](https://github.com/UnknownSheepTV/RockstarEditorVI/releases/tag/v1.1.0): `RockstarEditorStudio.dll` | the Studio and Objects add-on | only the extended editor, not 1.0.0 |
+
 Put `RockstarEditor.dll` in vodka's `mods` folder and start the game. Export needs FFmpeg:
 it is found on the PATH, in `C:\Program Files\FFmpeg`, or as `ffmpeg.exe` next to the DLL. To remove the mod, delete the DLL.
 
