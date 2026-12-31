@@ -23,6 +23,10 @@ what it follows (a person, their hand or head, a vehicle, the camera) and when i
 `RockstarEditor\Object Sets` for other clips and projects. They stand still and nothing bumps into them: the recording has
 already happened. "No room in the game" means a clip is too busy for more objects.
 
+**Weapons:** a weapon you held in the recording but do not own now is shown as the real thing with its parts, not as a grey
+stand-in. Your own inventory is not touched. Weapons people hold are fixed to the hand, with the grip worked out from the
+recording, instead of following a path beside it.
+
 **Credits:** thanks to [darkhanz](https://github.com/darkhanz) for contributing. Everything else is in THIRD_PARTY.md. GPL-3.0.
 
 **Build:** in this folder, `cmake -B build -A x64 && cmake --build build --config Release`, then run `selftest`.

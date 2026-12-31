@@ -123,7 +123,9 @@ static bool g_live;
 static void hkShow(ClipPtr* clip, float t, CamPose* cam, float dt, Entry* e) {
     uintptr_t back = (uintptr_t)_ReturnAddress() - (uintptr_t)mod;
     const bool exporting = back > 0xC1470 && back < 0xC1835;
+    if (clip && clip->clip) weapons::apply(clip->clip);
     g_show(clip, t, cam, dt, e);
+    if (clip && clip->clip) weapons::hold(clip->clip, t);
     if (!clip || !clip->clip || !cam) return;
     Setup s;
     bool lamp = false, guide = false, choosing = false;
@@ -151,6 +153,7 @@ static void hkShow(ClipPtr* clip, float t, CamPose* cam, float dt, Entry* e) {
 static uint64_t hkTick(float dt) {
 #ifdef STUDIO_DEV
     devFrame(false);
+    weapons::devTick();
 #endif
     boards::report();
     watchScreens();
@@ -162,6 +165,7 @@ static uint64_t hkTick(float dt) {
         groups::clear();
         effects::clear(-1);
         objects::clear();
+        weapons::clear();
         g_live = false;
     }
     return r;

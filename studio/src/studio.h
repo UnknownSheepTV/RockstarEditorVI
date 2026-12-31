@@ -67,6 +67,20 @@ void toGround(int id);
 void setRide(int id, Ride r, int target, int part);  // stays where it is; a part of a person takes it in hand
 }
 
+// ---- weapons.cpp: the recorded weapon itself, where the editor only has its bare model
+namespace weapons {
+void apply(const fork::Clip* clip);  // game thread, before the clip is shown
+void clear();
+bool waiting();  // an export had better hold on
+void hold(const fork::Clip* clip, float t);  // after the editor has put everything in its place
+#ifdef STUDIO_DEV
+void devMake(uint32_t weapon);
+void devTick();
+void devAgain();
+void devState(int act);
+#endif
+}
+
 // ---- objectpage.cpp / page.cpp: the rows
 struct Rows {  // the editor's own
     void* m;

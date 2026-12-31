@@ -62,13 +62,16 @@ void devFrame(bool ui) {  // from the picture thread (ui) and the game thread
         std::istringstream s(todo.front());
         std::string c;
         s >> c;
-        const bool game = c == "open" || c == "key" || c == "wait" || c == "overlay" || c == "drop" || c == "count" || c == "slow" || c == "far" || c == "gap";  // these work without the edit screen
+        const bool game = c == "open" || c == "key" || c == "wait" || c == "overlay" || c == "drop" || c == "count" || c == "slow" || c == "far" || c == "gap" || c == "gun";  // these work without the edit screen
         if (game == ui) return;
         logf("dev: %s", todo.front().c_str());
         todo.pop_front();
         if (c == "open") fn<void (*)(bool)>(0xCAB50)(false);
         else if (c == "overlay") at<uint8_t>(0x2662A9) = 0;
         else if (c == "far") s >> lights::devFar;
+        else if (c == "guns") { int act = 0; s >> act; weapons::devState(act); }
+        else if (c == "again") weapons::devAgain();
+        else if (c == "gun") { uint32_t w; while (s >> std::hex >> w) weapons::devMake(w); }
         else if (c == "slow") s >> lights::devSlow;
         else if (c == "white") { bool on; s >> on; white::devOff = !on; }
         else if (c == "gap") {

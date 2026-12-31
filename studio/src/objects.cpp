@@ -324,6 +324,7 @@ objects::Look lookAhead(V3 from, V3 dir, float far_) {  // the game's own object
 bool (*g_complete)();
 bool hkComplete() {  // the export asks this before it takes a frame
     bool r = g_complete();
+    if (weapons::waiting()) return false;
     if (!g_waiting) { g_waitFrom = 0; return r; }
     if (!g_waitFrom) g_waitFrom = nowSec();
     if (nowSec() - g_waitFrom > 25) { logf("objects: not waited for any longer"); g_waiting = false; return r; }
