@@ -198,6 +198,8 @@ void lightRows(void* m, Setup& s) {
     bool dim = slider(m, "World Light", x.world, .05f, 0, 1, "%.2f", "Sky, sun, buildings and signs. At 0 only street lights, vehicles and your own lights are left.");
     dim |= slider(m, "Street Lights", x.streets, .05f, 0, 1, "%.2f", "The lamps along the streets.");
     dim |= slider(m, "Vehicle Lights", x.vehicles, .05f, 0, 1, "%.2f", "Headlights and the other lights of vehicles.");
+    static const char* const flash[] = {"Auto", "On", "Off"};
+    dim |= choice(m, "Police Lights", x.sirens, 3, flash, "Flashing lights of police, ambulances and fire engines. Clips don't record them: Auto turns them on for those that drive.");
     if (dim) changed();
     static const char* const gs[] = {"Off", "Chosen light", "All lights"};
     choice(m, "Guides", g_ui.guides, 3, gs, "Lines for each light's cone, direction and reach. Never in an export.");
@@ -252,7 +254,7 @@ void pictureRows(void* m, Setup& s) {
     if (act(m, "Reset Picture", "", "Back to the game's own picture.") == 1) {
         Fx f;
         f.dof = x.dof; f.focusOn = x.focusOn; f.focus = x.focus; f.aperture = x.aperture; f.shutter = x.shutter; f.ev = x.ev;
-        f.world = x.world; f.streets = x.streets; f.vehicles = x.vehicles;
+        f.world = x.world; f.streets = x.streets; f.vehicles = x.vehicles; f.sirens = x.sirens;
         x = f;
         did = true;
     }

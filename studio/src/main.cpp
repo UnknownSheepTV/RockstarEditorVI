@@ -145,6 +145,7 @@ static void hkShow(ClipPtr* clip, float t, CamPose* cam, float dt, Entry* e) {
     white::apply();
     lights::apply(s, clip->clip, t, *cam, lamp ? sel : -1);
     groups::apply(s.fx.world, s.fx.streets, s.fx.vehicles, lights::holder());
+    sirens::apply(s.fx.sirens, clip->clip);
     effects::apply(s.fx, clip->clip, t, *cam, at<int>(kScriptCam), guide);
     objects::apply(e, clip->clip, t, *cam, choosing);
     g_live = true;
@@ -163,6 +164,7 @@ static uint64_t hkTick(float dt) {
         lights::clear();
         white::clear();
         groups::clear();
+        sirens::clear();
         effects::clear(-1);
         objects::clear();
         weapons::clear();

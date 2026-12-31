@@ -1,7 +1,7 @@
-// Every light is multiplied by a small picture, its pattern. One without a pattern gets the game's plain white pixel, and
-// in some sessions that pixel never reaches the graphics card: made while the game was still starting, it stays empty.
-// Then all lights without a pattern are black for as long as the game runs: Photo Studio's, headlights, many lamps.
-// Here the game makes the same pixel once more, now that it is up, and lights without a pattern get that one.
+// Every light is multiplied by two small pictures, its patterns. In place of one it does not have it gets the game's plain
+// white pixel, and in some sessions that pixel never reaches the graphics card: made while the game was still starting, it
+// stays empty. Then all lights that lack either are black for as long as the game runs: Photo Studio's, many lamps, and all
+// of a vehicle's, which only have the first. Here the game makes the same pixel once more, now that it is up, for those.
 #include "studio.h"
 #include "game.h"
 #include <MinHook.h>
@@ -51,7 +51,7 @@ static void hkPack(const uint8_t* light, uint8_t* out) {
     if (!g_on.load(std::memory_order_relaxed)) return;
     auto slot = (uint32_t*)(out + 0x74);
     const uint32_t from = g_from.load(std::memory_order_relaxed);
-    if (slot[0] == from && slot[1] == from) slot[0] = slot[1] = g_to.load(std::memory_order_relaxed);
+    for (int i = 0; i < 2; i++) if (slot[i] == from) slot[i] = g_to.load(std::memory_order_relaxed);
 }
 bool install() {
     uint8_t a[16], b[16];

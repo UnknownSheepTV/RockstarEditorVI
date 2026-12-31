@@ -45,6 +45,15 @@ void keep(const uint8_t* const* owners, int n);  // these are never dimmed
 void clear();
 }
 
+// ---- sirens.cpp: the flashing lights of police cars and the like
+namespace sirens {
+void apply(int how, const fork::Clip* clip);  // as Fx::sirens
+void clear();
+#ifdef STUDIO_DEV
+void devState(int act);
+#endif
+}
+
 // ---- objects.cpp: the game's objects, put into a clip
 namespace objects {
 void makeRoom();  // at the start, before the game sets itself up

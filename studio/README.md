@@ -16,6 +16,9 @@ and grid never show in an export.
 **Dark scenes:** *World Light* takes away the sky, sun, buildings, signs and glow, *Street Lights* the lamp posts, *Vehicle Lights*
 headlights and the rest. With all three at 0 only your own lights are left. Lit windows go out below 0.25.
 
+**Police Lights:** the flashing lights of police, ambulances and fire engines. Clips don't record whether they were on, so *Auto*
+turns them on for those that drive in the clip. *On* is all of them, parked ones too, and *Off* none. Without the siren's sound.
+
 **Objects:** the *Objects* tab puts the game's own objects into a clip, up to 100. On *Place*, pick a category or search; the
 one you are on is shown at the middle of the picture, Enter puts it there. *Same as in View* takes the kind of object you
 are looking at. On *Edit*, drag the dot, arrows and rings, or use *Move Object* and the rows: place, turn, size, opacity,

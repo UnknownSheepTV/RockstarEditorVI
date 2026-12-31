@@ -8,7 +8,7 @@ set(MH ${M}/src/buffer.c ${M}/src/hook.c ${M}/src/trampoline.c ${M}/src/hde/hde6
 # ImGui is here for its draw list only: lines and shapes are added to the editor's own list (same version, 1.91.9b)
 add_library(RockstarEditorStudio SHARED
   src/main.cpp src/common.cpp src/game.cpp src/setup.cpp src/lights.cpp src/white.cpp src/effects.cpp src/groups.cpp src/boards.cpp src/page.cpp src/guides.cpp
-  src/objects.cpp src/weapons.cpp src/objectpage.cpp src/catalogue.cpp
+  src/objects.cpp src/weapons.cpp src/sirens.cpp src/objectpage.cpp src/catalogue.cpp
   ${I}/imgui.cpp ${I}/imgui_draw.cpp ${I}/imgui_tables.cpp ${I}/imgui_widgets.cpp ${MH})
 target_include_directories(RockstarEditorStudio PRIVATE src ${I} ${M}/include)
 target_compile_definitions(RockstarEditorStudio PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE _WIN32_WINNT=0x0A00 IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS)

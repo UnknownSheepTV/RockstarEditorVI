@@ -53,7 +53,7 @@ template <class X, class F> static void fxFields(X& x, F f) {
     f("vignette", x.vignette); f("grain", x.grain); f("bloom", x.bloom); f("flare", x.flare); f("chroma", x.chroma); f("mirror", x.mirror);
     f("dof", x.dof); f("focuson", x.focusOn); f("focus", x.focus); f("aperture", x.aperture); f("shutter", x.shutter);
     f("ev", x.ev); f("sharpness", x.sharpness);
-    f("world", x.world); f("streets", x.streets); f("vehicles", x.vehicles);
+    f("world", x.world); f("streets", x.streets); f("vehicles", x.vehicles); f("sirens", x.sirens);
 }
 struct Put {
     std::string& s;
@@ -150,6 +150,7 @@ std::vector<Setup> readSetups(const std::string& text) {
             r.back().props.push_back(std::move(o));
         } else if (kind == "picture") {
             fxFields(r.back().fx, Get{m});
+            r.back().fx.sirens = std::clamp(r.back().fx.sirens, 0, 2);
         }
     }
     return r;

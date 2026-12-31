@@ -30,6 +30,7 @@ struct Fx {
     float ev = 0;                    // the camera's exposure, in stops
     float sharpness = 0;             // 0..1
     float world = 1, streets = 1, vehicles = 1;  // how much of the game's own light is left
+    int sirens = 0;                  // the flashing lights: 0 on those that drive, 1 on all, 2 on none
 };
 struct Prop {  // one of the game's objects, put into the clip
     int id = 0;                // while running only: which one it is

@@ -7,13 +7,14 @@ int main() {
     int bad = 0;
     Setup a; a.clip = "Clip 1 with spaces.rec"; a.in = 2.315f; a.out = 8.219f;
     Light l; applyPreset(l, 4); l.pos = {-1572.127f, 1262.13f, 6.17f}; l.colour = true; l.hue = 210; l.sat = .5f; l.aim = 3; l.ride = Ride::Attached; l.on = false;
-    a.lights = {l, Light{}}; a.fx.exposure = -.25f; a.fx.dof = true; a.fx.focusOn = 2; a.fx.mirror = true; a.fx.ev = 1.5f; a.fx.sharpness = .4f; a.fx.world = 0; a.fx.streets = .5f; a.fx.vehicles = .25f;
+    a.lights = {l, Light{}}; a.fx.exposure = -.25f; a.fx.dof = true; a.fx.focusOn = 2; a.fx.mirror = true; a.fx.ev = 1.5f; a.fx.sharpness = .4f; a.fx.world = 0; a.fx.streets = .5f; a.fx.vehicles = .25f; a.fx.sirens = 2;
     Setup b; b.clip = "b"; b.in = 0; b.out = 5;
     auto r = readSetups(writeSetups({a, b}));
     CHECK(r.size() == 2); CHECK(r[0].clip == a.clip && r[0].in == a.in && r[0].out == a.out);
     CHECK(r[0].lights.size() == 2 && r[0].lights[0].pos.x == l.pos.x && r[0].lights[0].ride == Ride::Attached && !r[0].lights[0].on && r[0].lights[0].hue == 210);
-    CHECK(r[0].fx.exposure == -.25f && r[0].fx.dof && r[0].fx.focusOn == 2 && r[0].fx.mirror); CHECK(r[0].fx.ev == 1.5f && r[0].fx.sharpness == .4f); CHECK(r[0].fx.world == 0 && r[0].fx.streets == .5f && r[0].fx.vehicles == .25f);
-    { auto o = readSetups("rockstar-editor-vi-studio 1\nclip 0 1 c\npicture ev=-4\n"); CHECK(o.size() == 1 && o[0].fx.ev == -4 && o[0].fx.world == 1 && o[0].fx.streets == 1 && o[0].fx.vehicles == 1); } CHECK(r[1].empty() && !r[0].empty());
+    CHECK(r[0].fx.exposure == -.25f && r[0].fx.dof && r[0].fx.focusOn == 2 && r[0].fx.mirror); CHECK(r[0].fx.ev == 1.5f && r[0].fx.sharpness == .4f); CHECK(r[0].fx.world == 0 && r[0].fx.streets == .5f && r[0].fx.vehicles == .25f && r[0].fx.sirens == 2);
+    { auto o = readSetups("rockstar-editor-vi-studio 1\nclip 0 1 c\npicture ev=-4\n"); CHECK(o.size() == 1 && o[0].fx.ev == -4 && o[0].fx.world == 1 && o[0].fx.streets == 1 && o[0].fx.vehicles == 1 && o[0].fx.sirens == 0); }
+    { auto o = readSetups("rockstar-editor-vi-studio 1\nclip 0 1 c\npicture sirens=9\n"); CHECK(o.size() == 1 && o[0].fx.sirens == 2); } CHECK(r[1].empty() && !r[0].empty());
     CHECK(writeSetups(r) == writeSetups({a, b}));
     CHECK(readSetups("nonsense\nlight x=1").empty()); CHECK(readSetups("rockstar-editor-vi-studio 1\nlight x=1\nclip 0 1 c\nlight preset=99 type=-4 reach=nan\n")[0].lights[0].preset == 5);
     // moved, split, trimmed, deleted
